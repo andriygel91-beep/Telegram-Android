@@ -1,21 +1,23 @@
 # Хмарна збірка debug-APK: Telegram-Android 13.4.3 + теми Aurora + «Перевірити чат» (Gemini).
-# Покласти в свій форк як .github/workflows/build-apk.yml.
-# У корені форку має лежати файл aurora-gemini-13.4.3.patch.
-# У налаштуваннях форку (Settings -> Secrets and variables -> Actions) потрібні два секрети:
-#   TG_API_ID   - ваш api_id з https://my.telegram.org
-#   TG_API_HASH - ваш api_hash звідти ж
+# Покласти в форк як .github/workflows/build-apk.yml
+# У корені форку має лежати aurora-gemini-13.4.3.patch
+# Секрети (Settings -> Secrets and variables -> Actions): TG_API_ID, TG_API_HASH
 name: Build debug APK
 
 on:
   workflow_dispatch:
     inputs:
       abi:
-        description: "Архітектура: arm64-v8a (швидше, підходить майже всім сучасним телефонам) або all (усі чотири)"
+        description: "Архітектура: arm64-v8a (швидше) або all"
         type: choice
         default: arm64-v8a
         options:
           - arm64-v8a
           - all
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -52,11 +54,11 @@ jobs:
           TG_API_ID="${TG_API_ID//[[:space:]]/}"
           TG_API_HASH="${TG_API_HASH//[[:space:]]/}"
           if ! [[ "$TG_API_ID" =~ ^[0-9]+$ ]] || ! [[ "$TG_API_HASH" =~ ^[0-9a-fA-F]{32}$ ]]; then
-            echo "Add the secrets TG_API_ID (digits) and TG_API_HASH (32 hex characters) in the repository settings."
+            echo "Додайте секрети TG_API_ID (цифри) та TG_API_HASH (32 hex-символи)."
             exit 1
           fi
           f=TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
-          sed -i -E "s/(public static int APP_ID *= *)[0-9]+;/\1${TG_API_ID};/; s/(public static String APP_HASH *= *)\"[0-9a-f]*\";/\1\"${TG_API_HASH}\";/" "$f"
+          sed -i -E "s/(public static int APP_ID *= *)[0-9]+;/\1${TG_API_ID};/; s/(public static String APP_HASH *= *)\"[0-9a-fA-F]*\";/\1\"${TG_API_HASH}\";/" "$f"
           grep -nE "public static (int APP_ID|String APP_HASH)" "$f" | sed -E 's/"[0-9a-fA-F]{32}"/"***"/'
 
       - name: Set up Java 17
@@ -65,7 +67,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Install Android SDK, NDK and CMake (same versions as the project's Dockerfile)
+      - name: Install Android SDK, NDK and CMake
         run: |
           export ANDROID_HOME="$HOME/android-sdk"
           mkdir -p "$ANDROID_HOME/cmdline-tools"
@@ -84,13 +86,58 @@ jobs:
         run: |
           ABI_ARG=""
           if [ "$ABI" != "all" ]; then ABI_ARG="-Pandroid.injected.build.abi=$ABI"; fi
+          chmod +x ./gradlew
           ./gradlew --no-daemon --stacktrace $ABI_ARG :TMessagesProj_App:assembleAfatDebug
-          ls -la TMessagesProj_App/build/outputs/apk/*/*/
 
-      - name: Upload the APK (kept for 1 day)
+      # Шлях до APK не вгадуємо, а шукаємо: збірка могла покласти його будь-куди.
+      - name: Collect APK
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          echo "== Пошук APK у робочій папці =="
+          find "$GITHUB_WORKSPACE" -type f -name "*.apk" -not -path "$GITHUB_WORKSPACE/out/*" -print
+          find "$GITHUB_WORKSPACE" -type f -name "*.apk" -not -path "$GITHUB_WORKSPACE/out/*" \
+            -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
+          if ! ls "$GITHUB_WORKSPACE"/out/*.apk >/dev/null 2>&1; then
+            echo "== У робочій папці порожньо, шукаю в домашній теці =="
+            find "$HOME" -type f -name "*.apk" -not -path "$HOME/android-sdk/*" -not -path "$HOME/.gradle/*" \
+              -not -path "$GITHUB_WORKSPACE/out/*" -print -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
+          fi
+          echo "== Результат =="
+          ls -lh "$GITHUB_WORKSPACE/out"
+          if ! ls "$GITHUB_WORKSPACE"/out/*.apk >/dev/null 2>&1; then
+            echo "APK не знайдено. Каталоги build/outputs:"
+            find "$GITHUB_WORKSPACE" -type d -path "*build/outputs*" | head -50
+            exit 1
+          fi
+          {
+            echo "### APK"
+            for f in "$GITHUB_WORKSPACE"/out/*.apk; do
+              echo "- \`$(basename "$f")\` — $(du -h "$f" | cut -f1)"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the APK (kept for 3 days)
         uses: actions/upload-artifact@v4
         with:
           name: telegram-debug-apk
-          path: TMessagesProj_App/build/outputs/apk/**/*.apk
-          retention-days: 1
+          path: out/*.apk
+          retention-days: 3
           if-no-files-found: error
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          df -h /
+          free -h || true
+
+      - name: Upload build reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: |
+            build/reports/**
+            **/build/reports/**
+            **/hs_err_pid*.log
+          if-no-files-found: ignore
+          retention-days: 3
