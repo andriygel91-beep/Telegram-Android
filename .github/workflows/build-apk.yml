@@ -14,6 +14,10 @@ on:
         options:
           - arm64-v8a
           - all
+      non_debuggable:
+        description: "Зібрати APK без прапора debuggable (рекомендовано для HyperOS/Android 17)"
+        type: boolean
+        default: true
 
 concurrency:
   group: build-apk
@@ -80,6 +84,18 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
 
+      # APK з прапором debuggable часто відхиляють оболонки (HyperOS) та Play Protect.
+      # Знімаємо прапор у debug-типі збірки; пакет (.beta) і підпис лишаються без змін.
+      - name: Make APK non-debuggable
+        if: ${{ inputs.non_debuggable }}
+        run: |
+          f=TMessagesProj_App/build.gradle
+          sed -i '/^        debug {/,/^        }/ { s/debuggable true/debuggable false/; s/jniDebuggable true/jniDebuggable false/ }' "$f"
+          if grep -q "debuggable true" "$f"; then
+            echo "Не вдалося вимкнути debuggable"; exit 1
+          fi
+          grep -n "debuggable" "$f"
+
       - name: Build the debug APK
         env:
           ABI: ${{ inputs.abi }}
@@ -114,6 +130,31 @@ jobs:
             for f in "$GITHUB_WORKSPACE"/out/*.apk; do
               echo "- \`$(basename "$f")\` — $(du -h "$f" | cut -f1)"
             done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Діагностика: що саме за APK вийшов (пакет, версія, підпис, вирівнювання).
+      # Не валить збірку, лише друкує інформацію і додає її в Summary.
+      - name: Inspect APK
+        continue-on-error: true
+        run: |
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+          for f in "$GITHUB_WORKSPACE"/out/*.apk; do
+            echo "=================== $f"
+            ls -l "$f"
+            echo "--- badging"
+            "$BT/aapt2" dump badging "$f" | grep -E "^(package|sdkVersion|targetSdkVersion|minSdkVersion|native-code|application-label:|application-debuggable)" || true
+            echo "--- signature"
+            "$BT/apksigner" verify --verbose --print-certs "$f" 2>&1 | head -20 || true
+            echo "--- zipalign 4KB"
+            "$BT/zipalign" -c -v 4 "$f" 2>&1 | tail -3 || true
+            echo "--- zipalign 16KB"
+            "$BT/zipalign" -c -P 16 -v 4 "$f" 2>&1 | tail -3 || true
+          done | tee /tmp/apk-info.txt
+          {
+            echo "### Інформація про APK"
+            echo '```'
+            cat /tmp/apk-info.txt
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the APK (kept for 3 days)
