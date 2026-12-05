@@ -1164,6 +1164,19 @@ index 000000000..484b6a672
 +windowBackgroundWhiteLinkSelection=1033342207
 +windowBackgroundWhiteLinkText=-8224517
 +windowBackgroundWhiteValueText=-526740993
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java b/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+index c4a36329a..682e76025 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+@@ -83,7 +83,7 @@ public class BuildVars {
+     private static Boolean betaApp;
+     public static boolean isBetaApp() {
+         if (betaApp == null) {
+-            betaApp = ApplicationLoader.applicationContext != null && "org.telegram.messenger.beta".equals(ApplicationLoader.applicationContext.getPackageName());
++            betaApp = ApplicationLoader.applicationContext != null && ("org.telegram.messenger.beta".equals(ApplicationLoader.applicationContext.getPackageName()) || "io.github.andriygel91beep.aurora".equals(ApplicationLoader.applicationContext.getPackageName()));
+         }
+         return betaApp;
+     }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
 index 5a58a9a82..f2323c971 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
@@ -3627,10 +3640,10 @@ index 000000000..d9b8886f5
 +    android:pathData="M54,8 Q55.8,16.2 64,18 Q55.8,19.8 54,28 Q52.2,19.8 44,18 Q52.2,16.2 54,8 Z" />
 +</vector>
 diff --git a/TMessagesProj_App/build.gradle b/TMessagesProj_App/build.gradle
-index 730e45cce..a0bdc411b 100644
+index 730e45cce..edb681170 100644
 --- a/TMessagesProj_App/build.gradle
 +++ b/TMessagesProj_App/build.gradle
-@@ -21,6 +21,33 @@ dependencies {
+@@ -21,11 +21,40 @@ dependencies {
      implementation files('../TMessagesProj/libs/libgsaverification-client.aar')
  }
  
@@ -3664,7 +3677,15 @@ index 730e45cce..a0bdc411b 100644
  android {
      compileSdk 36
      buildToolsVersion '36.0.0'
-@@ -46,10 +73,11 @@ android {
+ 
+-    defaultConfig.applicationId = APP_PACKAGE
++    // Aurora: an own package id (not the id of the official Telegram / Telegram Beta), so that installers and
++    // Play Protect do not take this build for a fake of the official app. BuildVars.isBetaApp() knows this id too.
++    defaultConfig.applicationId = "io.github.andriygel91beep.aurora"
+ 
+ 
+     lint {
+@@ -46,10 +75,11 @@ android {
  
      signingConfigs {
          debug {
@@ -3680,7 +3701,7 @@ index 730e45cce..a0bdc411b 100644
          }
  
          release {
-@@ -68,8 +96,8 @@ android {
+@@ -68,10 +98,9 @@ android {
  
      buildTypes {
          debug {
@@ -3689,5 +3710,199 @@ index 730e45cce..a0bdc411b 100644
 +            debuggable false
 +            jniDebuggable false
              signingConfig signingConfigs.debug
-             applicationIdSuffix ".beta"
+-            applicationIdSuffix ".beta"
              minifyEnabled false
+             shrinkResources false
+             multiDexEnabled true
+diff --git a/TMessagesProj_App/google-services.json b/TMessagesProj_App/google-services.json
+index 640e841b2..bd0d2e05b 100644
+--- a/TMessagesProj_App/google-services.json
++++ b/TMessagesProj_App/google-services.json
+@@ -64,6 +64,35 @@
+         }
+       }
+     },
++    {
++      "client_info": {
++        "mobilesdk_app_id": "1:760348033671:android:dc022572c167a16c",
++        "android_client_info": {
++          "package_name": "io.github.andriygel91beep.aurora"
++        }
++      },
++      "oauth_client": [
++        {
++          "client_id": "760348033671-2hh8ebmuflsnjoc0kldkfells9rhtfni.apps.googleusercontent.com",
++          "client_type": 3
++        }
++      ],
++      "api_key": [
++        {
++          "current_key": "AIzaSyA-t0jLPjUt2FxrA8VPK2EiYHcYcboIR6k"
++        }
++      ],
++      "services": {
++        "appinvite_service": {
++          "other_platform_oauth_client": [
++            {
++              "client_id": "760348033671-2hh8ebmuflsnjoc0kldkfells9rhtfni.apps.googleusercontent.com",
++              "client_type": 3
++            }
++          ]
++        }
++      }
++    },
+     {
+       "client_info": {
+         "mobilesdk_app_id": "1:760348033671:android:7396e651423888c3f66e22",
+diff --git a/TMessagesProj_App/src/main/res/drawable/aurora_icon_background.xml b/TMessagesProj_App/src/main/res/drawable/aurora_icon_background.xml
+new file mode 100644
+index 000000000..9bbd5003d
+--- /dev/null
++++ b/TMessagesProj_App/src/main/res/drawable/aurora_icon_background.xml
+@@ -0,0 +1,31 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:aapt="http://schemas.android.com/aapt"
++    android:width="108dp"
++    android:height="108dp"
++    android:viewportWidth="108"
++    android:viewportHeight="108">
++    <path android:pathData="M0,0h108v108h-108z">
++        <aapt:attr name="android:fillColor">
++            <gradient
++                android:type="linear"
++                android:startX="54" android:startY="0"
++                android:endX="54" android:endY="108">
++                <item android:offset="0.0" android:color="#FF050B26"/>
++                <item android:offset="0.55" android:color="#FF0C1B4A"/>
++                <item android:offset="1.0" android:color="#FF173672"/>
++            </gradient>
++        </aapt:attr>
++    </path>
++    <path android:pathData="M0,0h108v108h-108z">
++        <aapt:attr name="android:fillColor">
++            <gradient
++                android:type="radial"
++                android:centerX="54" android:centerY="84"
++                android:gradientRadius="58">
++                <item android:offset="0.0" android:color="#5522D3C0"/>
++                <item android:offset="1.0" android:color="#0022D3C0"/>
++            </gradient>
++        </aapt:attr>
++    </path>
++</vector>
+diff --git a/TMessagesProj_App/src/main/res/drawable/aurora_icon_foreground.xml b/TMessagesProj_App/src/main/res/drawable/aurora_icon_foreground.xml
+new file mode 100644
+index 000000000..6ec5add45
+--- /dev/null
++++ b/TMessagesProj_App/src/main/res/drawable/aurora_icon_foreground.xml
+@@ -0,0 +1,62 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:aapt="http://schemas.android.com/aapt"
++    android:width="108dp"
++    android:height="108dp"
++    android:viewportWidth="108"
++    android:viewportHeight="108">
++    <path android:pathData="M24,52 C34,38 44,32 55,36 C66,40 74,36 84,28 L84,40 C74,50 66,54 55,50 C44,46 35,52 24,64 Z">
++        <aapt:attr name="android:fillColor">
++            <gradient
++                android:type="linear"
++                android:startX="24" android:startY="40"
++                android:endX="84" android:endY="40">
++                <item android:offset="0.0" android:color="#00A78BFA"/>
++                <item android:offset="0.2" android:color="#E6A78BFA"/>
++                <item android:offset="0.5" android:color="#E6C084FC"/>
++                <item android:offset="0.8" android:color="#E6F0ABFC"/>
++                <item android:offset="1.0" android:color="#00F0ABFC"/>
++            </gradient>
++        </aapt:attr>
++    </path>
++    <path android:pathData="M24,62 C34,48 44,42 55,46 C66,50 74,46 84,38 L84,52 C74,62 66,66 55,62 C44,58 35,64 24,76 Z">
++        <aapt:attr name="android:fillColor">
++            <gradient
++                android:type="linear"
++                android:startX="24" android:startY="50"
++                android:endX="84" android:endY="50">
++                <item android:offset="0.0" android:color="#0038BDF8"/>
++                <item android:offset="0.2" android:color="#F238BDF8"/>
++                <item android:offset="0.5" android:color="#F25EEAD4"/>
++                <item android:offset="0.8" android:color="#F2A78BFA"/>
++                <item android:offset="1.0" android:color="#00A78BFA"/>
++            </gradient>
++        </aapt:attr>
++    </path>
++    <path android:pathData="M24,72 C34,58 44,52 55,56 C66,60 74,56 84,48 L84,62 C74,72 66,76 55,72 C44,68 35,74 24,86 Z">
++        <aapt:attr name="android:fillColor">
++            <gradient
++                android:type="linear"
++                android:startX="24" android:startY="60"
++                android:endX="84" android:endY="60">
++                <item android:offset="0.0" android:color="#002DF5A8"/>
++                <item android:offset="0.2" android:color="#FF2DF5A8"/>
++                <item android:offset="0.5" android:color="#FF34E0C8"/>
++                <item android:offset="0.8" android:color="#FF38BDF8"/>
++                <item android:offset="1.0" android:color="#0038BDF8"/>
++            </gradient>
++        </aapt:attr>
++    </path>
++    <path
++        android:fillColor="#CCFFFFFF"
++        android:pathData="M70,24 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0z"/>
++    <path
++        android:fillColor="#99FFFFFF"
++        android:pathData="M36,26 m-1.2,0 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0z"/>
++    <path
++        android:fillColor="#80FFFFFF"
++        android:pathData="M80,70 m-1,0 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0z"/>
++    <path
++        android:fillColor="#80FFFFFF"
++        android:pathData="M26,42 m-1,0 a1,1 0 1,0 2,0 a1,1 0 1,0 -2,0z"/>
++</vector>
+diff --git a/TMessagesProj_App/src/main/res/drawable/aurora_icon_monochrome.xml b/TMessagesProj_App/src/main/res/drawable/aurora_icon_monochrome.xml
+new file mode 100644
+index 000000000..e41839a93
+--- /dev/null
++++ b/TMessagesProj_App/src/main/res/drawable/aurora_icon_monochrome.xml
+@@ -0,0 +1,17 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:aapt="http://schemas.android.com/aapt"
++    android:width="108dp"
++    android:height="108dp"
++    android:viewportWidth="108"
++    android:viewportHeight="108">
++    <path
++        android:fillColor="#FF000000"
++        android:pathData="M24,52 C34,38 44,32 55,36 C66,40 74,36 84,28 L84,40 C74,50 66,54 55,50 C44,46 35,52 24,64 Z"/>
++    <path
++        android:fillColor="#FF000000"
++        android:pathData="M24,62 C34,48 44,42 55,46 C66,50 74,46 84,38 L84,52 C74,62 66,66 55,62 C44,58 35,64 24,76 Z"/>
++    <path
++        android:fillColor="#FF000000"
++        android:pathData="M24,72 C34,58 44,52 55,56 C66,60 74,56 84,48 L84,62 C74,72 66,76 55,72 C44,68 35,74 24,86 Z"/>
++</vector>
+diff --git a/TMessagesProj_App/src/main/res/mipmap-anydpi-v26/ic_launcher.xml b/TMessagesProj_App/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+new file mode 100644
+index 000000000..b3512fe8c
+--- /dev/null
++++ b/TMessagesProj_App/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
++    <background android:drawable="@drawable/aurora_icon_background" />
++    <foreground android:drawable="@drawable/aurora_icon_foreground" />
++    <monochrome android:drawable="@drawable/aurora_icon_monochrome" />
++</adaptive-icon>
+diff --git a/TMessagesProj_App/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml b/TMessagesProj_App/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+new file mode 100644
+index 000000000..b3512fe8c
+--- /dev/null
++++ b/TMessagesProj_App/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
++    <background android:drawable="@drawable/aurora_icon_background" />
++    <foreground android:drawable="@drawable/aurora_icon_foreground" />
++    <monochrome android:drawable="@drawable/aurora_icon_monochrome" />
++</adaptive-icon>
