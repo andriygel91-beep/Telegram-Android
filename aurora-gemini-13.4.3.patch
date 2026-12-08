@@ -1177,6 +1177,157 @@ index c4a36329a..682e76025 100644
          }
          return betaApp;
      }
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+index 8b4d5b3a3..f46840126 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+@@ -86,6 +86,8 @@ import org.telegram.ui.ActionBar.ActionBarLayout;
+ import org.telegram.ui.ActionBar.AlertDialog;
+ import org.telegram.ui.ActionBar.BaseFragment;
+ import org.telegram.ui.ActionBar.Theme;
++import org.telegram.ui.Aurora.AuroraConfig;
++import org.telegram.ui.Aurora.AuroraDeleted;
+ import org.telegram.ui.Business.QuickRepliesController;
+ import org.telegram.ui.Cells.CheckBoxCell;
+ import org.telegram.ui.ChatActivity;
+@@ -8581,7 +8583,7 @@ public class MessagesController extends BaseController implements NotificationCe
+         checkReadTasks();
+ 
+         if (getUserConfig().isClientActivated()) {
+-            if (!ignoreSetOnline && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
++            if (!AuroraConfig.hideOnline() && !ignoreSetOnline && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
+                 if (ApplicationLoader.mainInterfacePausedStageQueueTime != 0 && Math.abs(ApplicationLoader.mainInterfacePausedStageQueueTime - System.currentTimeMillis()) > 1000) {
+                     if (statusSettingState != 1 && (lastStatusUpdateTime == 0 || Math.abs(System.currentTimeMillis() - lastStatusUpdateTime) >= 55000 || offlineSent)) {
+                         statusSettingState = 1;
+@@ -8606,7 +8608,7 @@ public class MessagesController extends BaseController implements NotificationCe
+                         });
+                     }
+                 }
+-            } else if (statusSettingState != 2 && !offlineSent && Math.abs(System.currentTimeMillis() - getConnectionsManager().getPauseTime()) >= 2000) {
++            } else if (!AuroraConfig.hideOnline() && statusSettingState != 2 && !offlineSent && Math.abs(System.currentTimeMillis() - getConnectionsManager().getPauseTime()) >= 2000) {
+                 statusSettingState = 2;
+                 if (statusRequest != 0) {
+                     getConnectionsManager().cancelRequest(statusRequest, true);
+@@ -9452,6 +9454,9 @@ public class MessagesController extends BaseController implements NotificationCe
+     }
+ 
+     public boolean sendTyping(long dialogId, long threadMsgId, int action, String emojicon, int classGuid) {
++        if (AuroraConfig.noTyping()) {
++            return false;
++        }
+         if (action < 0 || action >= sendingTypings.length || dialogId == 0) {
+             return false;
+         }
+@@ -12498,6 +12503,9 @@ public class MessagesController extends BaseController implements NotificationCe
+         long dialogId = messageObject.getDialogId();
+         getMessagesStorage().markMessagesContentAsRead(dialogId, arrayList, 0, 0);
+         getNotificationCenter().postNotificationName(NotificationCenter.messagesReadContent, dialogId, arrayList);
++        if (AuroraConfig.noReadReceipts() && (messageObject.messageOwner.media == null || messageObject.messageOwner.media.ttl_seconds == 0)) {
++            return; // ghost mode: the sender must not see "listened"; self-destructing media works as usual
++        }
+         if (messageObject.getId() < 0) {
+             markMessageAsRead(messageObject.getDialogId(), messageObject.messageOwner.random_id, Integer.MIN_VALUE);
+         } else {
+@@ -12642,7 +12650,9 @@ public class MessagesController extends BaseController implements NotificationCe
+         }
+         ArrayList<Long> randomIds = new ArrayList<>();
+         randomIds.add(randomId);
+-        getSecretChatHelper().sendMessagesReadMessage(chat, randomIds, null);
++        if (!AuroraConfig.noReadReceipts()) {
++            getSecretChatHelper().sendMessagesReadMessage(chat, randomIds, null);
++        }
+         if (ttl > 0) {
+             int time = getConnectionsManager().getCurrentTime();
+             getMessagesStorage().createTaskForSecretChat(chat.id, time, time, 0, randomIds);
+@@ -12650,6 +12660,9 @@ public class MessagesController extends BaseController implements NotificationCe
+     }
+ 
+     private void completeReadTask(ReadTask task) {
++        if (AuroraConfig.noReadReceipts()) {
++            return; // ghost mode: the chat is read on this device only
++        }
+         if (task.replyId != 0 && task.monoForumPeerId == 0) {
+             TLRPC.TL_messages_readDiscussion req = new TLRPC.TL_messages_readDiscussion();
+             req.msg_id = (int) task.replyId;
+@@ -16962,15 +16975,17 @@ public class MessagesController extends BaseController implements NotificationCe
+                 dialogs_read_outbox_max.put(dialogId, Math.max(value, update.max_id));
+             } else if (baseUpdate instanceof TL_update.TL_updateDeleteMessages) {
+                 TL_update.TL_updateDeleteMessages update = (TL_update.TL_updateDeleteMessages) baseUpdate;
+-                if (deletedMessages == null) {
+-                    deletedMessages = new LongSparseArray<>();
+-                }
+-                ArrayList<Integer> arrayList = deletedMessages.get(0);
+-                if (arrayList == null) {
+-                    arrayList = new ArrayList<>();
+-                    deletedMessages.put(0, arrayList);
++                if (!AuroraDeleted.keep(currentAccount, 0, update.messages)) {
++                    if (deletedMessages == null) {
++                        deletedMessages = new LongSparseArray<>();
++                    }
++                    ArrayList<Integer> arrayList = deletedMessages.get(0);
++                    if (arrayList == null) {
++                        arrayList = new ArrayList<>();
++                        deletedMessages.put(0, arrayList);
++                    }
++                    arrayList.addAll(update.messages);
+                 }
+-                arrayList.addAll(update.messages);
+             } else if (baseUpdate instanceof TL_update.TL_updateDeleteQuickReplyMessages) {
+                 TL_update.TL_updateDeleteQuickReplyMessages update = (TL_update.TL_updateDeleteQuickReplyMessages) baseUpdate;
+                 if (deletedQuickReplyMessages == null) {
+@@ -17492,16 +17507,18 @@ public class MessagesController extends BaseController implements NotificationCe
+                 if (BuildVars.LOGS_ENABLED) {
+                     FileLog.d(baseUpdate + " channelId = " + update.channel_id);
+                 }
+-                if (deletedMessages == null) {
+-                    deletedMessages = new LongSparseArray<>();
+-                }
+-                long dialogId = -update.channel_id;
+-                ArrayList<Integer> arrayList = deletedMessages.get(dialogId);
+-                if (arrayList == null) {
+-                    arrayList = new ArrayList<>();
+-                    deletedMessages.put(dialogId, arrayList);
++                if (!AuroraDeleted.keep(currentAccount, update.channel_id, update.messages)) {
++                    if (deletedMessages == null) {
++                        deletedMessages = new LongSparseArray<>();
++                    }
++                    long dialogId = -update.channel_id;
++                    ArrayList<Integer> arrayList = deletedMessages.get(dialogId);
++                    if (arrayList == null) {
++                        arrayList = new ArrayList<>();
++                        deletedMessages.put(dialogId, arrayList);
++                    }
++                    arrayList.addAll(update.messages);
+                 }
+-                arrayList.addAll(update.messages);
+             } else if (baseUpdate instanceof TL_update.TL_updateChannel) {
+                 if (BuildVars.LOGS_ENABLED) {
+                     TL_update.TL_updateChannel update = (TL_update.TL_updateChannel) baseUpdate;
+@@ -19820,6 +19837,9 @@ public class MessagesController extends BaseController implements NotificationCe
+     }
+ 
+     public SponsoredMessagesInfo getSponsoredMessages(long dialogId) {
++        if (AuroraConfig.hideAds()) {
++            return null;
++        }
+         SponsoredMessagesInfo info = sponsoredMessages.get(dialogId);
+         if (info != null && (info.loading || Math.abs(SystemClock.elapsedRealtime() - info.loadTime) <= 5 * 60 * 1000)) {
+             return info;
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/video/VideoAds.java b/TMessagesProj/src/main/java/org/telegram/messenger/video/VideoAds.java
+index d3f942b01..0630f0af7 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/video/VideoAds.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/video/VideoAds.java
+@@ -196,6 +196,10 @@ public static VideoAds make(
+     private void load() {
+         if (loading || loaded) return;
+ 
++        if (org.telegram.ui.Aurora.AuroraConfig.hideAds()) {
++            return;
++        }
++
+         if (UserConfig.getInstance(currentAccount).isPremium() && MessagesController.getInstance(currentAccount).isSponsoredDisabled()) {
+             return;
+         }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
 index 5a58a9a82..f2323c971 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
@@ -1290,6 +1441,649 @@ index 5a58a9a82..f2323c971 100644
          }
          return false;
      }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Adapters/DialogsSearchAdapter.java b/TMessagesProj/src/main/java/org/telegram/ui/Adapters/DialogsSearchAdapter.java
+index 46ea8f004..0de2be713 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Adapters/DialogsSearchAdapter.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Adapters/DialogsSearchAdapter.java
+@@ -1132,7 +1132,7 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
+                 ConnectionsManager.getInstance(currentAccount).cancelRequest(sponsoredReqId, true);
+                 sponsoredReqId = 0;
+             }
+-            if (query == null || query.length() < 4 || UserConfig.getInstance(currentAccount).isPremium() && MessagesController.getInstance(currentAccount).isSponsoredDisabled()) {
++            if (query == null || query.length() < 4 || org.telegram.ui.Aurora.AuroraConfig.hideAds() || UserConfig.getInstance(currentAccount).isPremium() && MessagesController.getInstance(currentAccount).isSponsoredDisabled()) {
+                 sponsoredQuery = null;
+             } else {
+                 final TLRPC.TL_contacts_getSponsoredPeers req = new TLRPC.TL_contacts_getSponsoredPeers();
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
+new file mode 100644
+index 000000000..08a739fa6
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
+@@ -0,0 +1,106 @@
++package org.telegram.ui.Aurora;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++import org.telegram.messenger.ApplicationLoader;
++
++/**
++ * Switches of the Aurora extras. Everything is OFF until the person turns it on in Settings → Aurora.
++ * <p>
++ * The getters are called from hot paths (typing, read tasks, message cells), so they only read an
++ * in-memory preferences map and never throw: if the preferences cannot be opened the feature stays off.
++ */
++public final class AuroraConfig {
++
++    private static final String PREFS = "aurora_config";
++
++    public static final String GHOST_READ = "ghost_read";
++    public static final String GHOST_TYPING = "ghost_typing";
++    public static final String GHOST_ONLINE = "ghost_online";
++    public static final String GHOST_STORIES = "ghost_stories";
++    public static final String HIDE_ADS = "hide_ads";
++    public static final String KEEP_DELETED = "keep_deleted";
++
++    private static final String RISK_ACK = "risk_ack_v1";
++
++    private static volatile SharedPreferences prefs;
++
++    private AuroraConfig() {
++    }
++
++    private static SharedPreferences prefs() {
++        SharedPreferences p = prefs;
++        if (p == null) {
++            p = ApplicationLoader.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
++            prefs = p;
++        }
++        return p;
++    }
++
++    private static boolean get(String key) {
++        try {
++            return prefs().getBoolean(key, false);
++        } catch (Throwable ignore) {
++            return false;
++        }
++    }
++
++    public static void set(String key, boolean value) {
++        try {
++            prefs().edit().putBoolean(key, value).apply();
++        } catch (Throwable ignore) {
++        }
++    }
++
++    /** Do not tell others that I read their messages, and do not mark voice messages as listened. */
++    public static boolean noReadReceipts() {
++        return get(GHOST_READ);
++    }
++
++    /** Do not send "typing", "recording a voice message", "choosing a sticker" and similar actions. */
++    public static boolean noTyping() {
++        return get(GHOST_TYPING);
++    }
++
++    /** Do not send "online" and "offline" status updates, so the last seen time stays as it was. */
++    public static boolean hideOnline() {
++        return get(GHOST_ONLINE);
++    }
++
++    /** Do not tell the author that I watched their story. */
++    public static boolean noStoryViews() {
++        return get(GHOST_STORIES);
++    }
++
++    /** Do not request sponsored messages (chats, bots, search, video). */
++    public static boolean hideAds() {
++        return get(HIDE_ADS);
++    }
++
++    /** Keep messages that someone deletes and mark them in the chat. */
++    public static boolean keepDeleted() {
++        return get(KEEP_DELETED);
++    }
++
++    /** True when every part of the ghost mode is on. */
++    public static boolean ghostAll() {
++        return noReadReceipts() && noTyping() && hideOnline() && noStoryViews();
++    }
++
++    public static void setGhostAll(boolean value) {
++        set(GHOST_READ, value);
++        set(GHOST_TYPING, value);
++        set(GHOST_ONLINE, value);
++        set(GHOST_STORIES, value);
++    }
++
++    /** The person has read the warning about Telegram's API terms and accepted it. */
++    public static boolean isRiskAcknowledged() {
++        return get(RISK_ACK);
++    }
++
++    public static void setRiskAcknowledged() {
++        set(RISK_ACK, true);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeleted.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeleted.java
+new file mode 100644
+index 000000000..3eec7578e
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeleted.java
+@@ -0,0 +1,98 @@
++package org.telegram.ui.Aurora;
++
++import org.telegram.messenger.ApplicationLoader;
++import org.telegram.messenger.MessageObject;
++
++import java.io.File;
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ * "Keep deleted messages": when the server says that messages were deleted, the app ignores it and only
++ * remembers their ids, so the chat can show a small mark next to the time.
++ * <p>
++ * Ids of private chats and basic groups are one sequence per account, so they are stored with channel id 0;
++ * channels and supergroups have their own sequences and are stored with the channel id.
++ */
++public final class AuroraDeleted {
++
++    /** Shown before the time of a kept message. */
++    public static final String LABEL = "🗑 ";
++
++    private static final String FILE_NAME = "aurora_deleted.txt";
++    private static final int MAX_MARKS = 100_000;
++
++    private static volatile AuroraMarkStore store;
++
++    private AuroraDeleted() {
++    }
++
++    private static AuroraMarkStore store() {
++        AuroraMarkStore s = store;
++        if (s == null) {
++            synchronized (AuroraDeleted.class) {
++                s = store;
++                if (s == null) {
++                    s = new AuroraMarkStore(new File(ApplicationLoader.applicationContext.getFilesDir(), FILE_NAME), MAX_MARKS);
++                    store = s;
++                }
++            }
++        }
++        return s;
++    }
++
++    static String key(int account, long channelId, int messageId) {
++        return account + "_" + channelId + "_" + messageId;
++    }
++
++    /**
++     * Called for every "messages deleted" update. {@code channelId} is 0 for private chats and basic groups.
++     *
++     * @return true when the deletion has to be ignored: the messages stay and are marked
++     */
++    public static boolean keep(int account, long channelId, List<Integer> ids) {
++        if (ids == null || ids.isEmpty() || !AuroraConfig.keepDeleted()) {
++            return false;
++        }
++        try {
++            final ArrayList<String> keys = new ArrayList<>(ids.size());
++            for (int i = 0; i < ids.size(); i++) {
++                final Integer id = ids.get(i);
++                if (id != null && id > 0) {
++                    keys.add(key(account, channelId, id));
++                }
++            }
++            store().addAll(keys);
++            return true;
++        } catch (Throwable t) {
++            return false; // if anything is wrong, delete as usual
++        }
++    }
++
++    public static boolean isMarked(MessageObject message) {
++        if (message == null || message.messageOwner == null) {
++            return false;
++        }
++        try {
++            final long channelId = message.messageOwner.peer_id != null ? message.messageOwner.peer_id.channel_id : 0;
++            return store().contains(key(message.currentAccount, channelId, message.getId()));
++        } catch (Throwable t) {
++            return false;
++        }
++    }
++
++    public static int count() {
++        try {
++            return store().size();
++        } catch (Throwable t) {
++            return 0;
++        }
++    }
++
++    public static void clear() {
++        try {
++            store().clear();
++        } catch (Throwable ignore) {
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarkStore.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarkStore.java
+new file mode 100644
+index 000000000..883124002
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarkStore.java
+@@ -0,0 +1,119 @@
++package org.telegram.ui.Aurora;
++
++import java.io.BufferedReader;
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.FileOutputStream;
++import java.io.InputStreamReader;
++import java.nio.charset.StandardCharsets;
++import java.util.HashSet;
++import java.util.List;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.concurrent.TimeUnit;
++
++/**
++ * A set of short keys kept in memory and in a plain text file (one key per line, appended in the background).
++ * No Android classes, so it can be tested on a plain JVM.
++ */
++final class AuroraMarkStore {
++
++    private final File file;
++    private final int max;
++    private final Object lock = new Object();
++    private final ExecutorService writer = Executors.newSingleThreadExecutor(runnable -> {
++        final Thread thread = new Thread(runnable, "aurora-marks");
++        thread.setDaemon(true);
++        return thread;
++    });
++    private HashSet<String> keys; // guarded by lock, loaded on first use
++
++    AuroraMarkStore(File file, int max) {
++        this.file = file;
++        this.max = max;
++    }
++
++    /** Must be called with {@link #lock} held. */
++    private HashSet<String> loaded() {
++        if (keys == null) {
++            final HashSet<String> set = new HashSet<>();
++            try {
++                if (file.exists()) {
++                    try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
++                        String line;
++                        while ((line = reader.readLine()) != null && set.size() < max) {
++                            final String key = line.trim();
++                            if (!key.isEmpty()) {
++                                set.add(key);
++                            }
++                        }
++                    }
++                }
++            } catch (Throwable ignore) {
++                // an unreadable file only means that old marks are not shown
++            }
++            keys = set;
++        }
++        return keys;
++    }
++
++    /** @return how many of the keys were new */
++    int addAll(List<String> newKeys) {
++        final StringBuilder lines = new StringBuilder();
++        int added = 0;
++        synchronized (lock) {
++            final HashSet<String> set = loaded();
++            for (String key : newKeys) {
++                if (set.size() >= max) {
++                    break;
++                }
++                if (set.add(key)) {
++                    lines.append(key).append('\n');
++                    added++;
++                }
++            }
++        }
++        if (lines.length() > 0) {
++            final String text = lines.toString();
++            writer.execute(() -> {
++                try (FileOutputStream out = new FileOutputStream(file, true)) {
++                    out.write(text.getBytes(StandardCharsets.UTF_8));
++                } catch (Throwable ignore) {
++                    // the marks stay in memory until the app is closed
++                }
++            });
++        }
++        return added;
++    }
++
++    boolean contains(String key) {
++        synchronized (lock) {
++            final HashSet<String> set = loaded();
++            return !set.isEmpty() && set.contains(key);
++        }
++    }
++
++    int size() {
++        synchronized (lock) {
++            return loaded().size();
++        }
++    }
++
++    void clear() {
++        synchronized (lock) {
++            keys = new HashSet<>();
++        }
++        writer.execute(() -> {
++            try {
++                file.delete();
++            } catch (Throwable ignore) {
++            }
++        });
++    }
++
++    /** For tests: waits until every queued write has reached the file. */
++    void awaitWrites() throws Exception {
++        writer.submit(() -> {
++        }).get(10, TimeUnit.SECONDS);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
+new file mode 100644
+index 000000000..74e454039
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
+@@ -0,0 +1,174 @@
++package org.telegram.ui.Aurora;
++
++import android.content.Context;
++import android.view.View;
++
++import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.Aurora.AuroraText.T;
++import org.telegram.ui.Components.BulletinFactory;
++import org.telegram.ui.Components.RecyclerListView;
++import org.telegram.ui.Components.UItem;
++import org.telegram.ui.Components.UniversalAdapter;
++import org.telegram.ui.Components.UniversalFragment;
++
++import java.util.ArrayList;
++
++/**
++ * Settings → Aurora: ghost mode, hiding ads, keeping deleted messages.
++ * Every switch is off until the person turns it on, and the first switch asks to confirm the risk once.
++ */
++public class AuroraSettingsActivity extends UniversalFragment {
++
++    private static final int ID_GHOST_ALL = 1;
++    private static final int ID_GHOST_READ = 2;
++    private static final int ID_GHOST_TYPING = 3;
++    private static final int ID_GHOST_ONLINE = 4;
++    private static final int ID_GHOST_STORIES = 5;
++    private static final int ID_ADS = 6;
++    private static final int ID_KEEP = 7;
++    private static final int ID_CLEAR = 8;
++
++    @Override
++    protected boolean useSimpleActionBar() {
++        return true;
++    }
++
++    @Override
++    public View createView(Context context) {
++        setHasOwnBackground(true);
++        fragmentView = super.createView(context);
++        listView.setSections();
++        listView.setSectionsDrawBackground(true);
++        return fragmentView;
++    }
++
++    @Override
++    protected RecyclerListView getListViewForSimpleGlass() {
++        return listView;
++    }
++
++    @Override
++    public boolean isSupportEdgeToEdge() {
++        return true;
++    }
++
++    @Override
++    protected CharSequence getTitle() {
++        return AuroraText.t(T.TITLE);
++    }
++
++    @Override
++    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_GHOST)));
++        items.add(UItem.asCheck(ID_GHOST_ALL, AuroraText.t(T.GHOST_ALL)).setChecked(AuroraConfig.ghostAll()));
++        items.add(UItem.asCheck(ID_GHOST_READ, AuroraText.t(T.GHOST_READ)).setChecked(AuroraConfig.noReadReceipts()));
++        items.add(UItem.asCheck(ID_GHOST_TYPING, AuroraText.t(T.GHOST_TYPING)).setChecked(AuroraConfig.noTyping()));
++        items.add(UItem.asCheck(ID_GHOST_ONLINE, AuroraText.t(T.GHOST_ONLINE)).setChecked(AuroraConfig.hideOnline()));
++        items.add(UItem.asCheck(ID_GHOST_STORIES, AuroraText.t(T.GHOST_STORIES)).setChecked(AuroraConfig.noStoryViews()));
++        items.add(UItem.asShadow(AuroraText.t(T.GHOST_INFO)));
++
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_ADS)));
++        items.add(UItem.asCheck(ID_ADS, AuroraText.t(T.HIDE_ADS)).setChecked(AuroraConfig.hideAds()));
++        items.add(UItem.asShadow(AuroraText.t(T.ADS_INFO)));
++
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_DELETED)));
++        items.add(UItem.asCheck(ID_KEEP, AuroraText.t(T.KEEP_DELETED)).setChecked(AuroraConfig.keepDeleted()));
++        final int marks = AuroraDeleted.count();
++        if (marks > 0) {
++            items.add(UItem.asButton(ID_CLEAR, AuroraText.t(T.CLEAR_MARKS), String.valueOf(marks)));
++        }
++        items.add(UItem.asShadow(AuroraText.t(T.KEEP_INFO)));
++    }
++
++    @Override
++    protected void onClick(UItem item, View view, int position, float x, float y) {
++        switch (item.id) {
++            case ID_GHOST_ALL:
++                toggleGhostAll();
++                break;
++            case ID_GHOST_READ:
++                toggle(AuroraConfig.GHOST_READ);
++                break;
++            case ID_GHOST_TYPING:
++                toggle(AuroraConfig.GHOST_TYPING);
++                break;
++            case ID_GHOST_ONLINE:
++                toggle(AuroraConfig.GHOST_ONLINE);
++                break;
++            case ID_GHOST_STORIES:
++                toggle(AuroraConfig.GHOST_STORIES);
++                break;
++            case ID_ADS:
++                toggle(AuroraConfig.HIDE_ADS);
++                break;
++            case ID_KEEP:
++                toggle(AuroraConfig.KEEP_DELETED);
++                break;
++            case ID_CLEAR:
++                AuroraDeleted.clear();
++                listView.adapter.update(true);
++                BulletinFactory.of(this).createSuccessBulletin(AuroraText.t(T.MARKS_CLEARED)).show();
++                break;
++            default:
++                break;
++        }
++    }
++
++    @Override
++    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
++        return false;
++    }
++
++    private static boolean isOn(String key) {
++        switch (key) {
++            case AuroraConfig.GHOST_READ:
++                return AuroraConfig.noReadReceipts();
++            case AuroraConfig.GHOST_TYPING:
++                return AuroraConfig.noTyping();
++            case AuroraConfig.GHOST_ONLINE:
++                return AuroraConfig.hideOnline();
++            case AuroraConfig.GHOST_STORIES:
++                return AuroraConfig.noStoryViews();
++            case AuroraConfig.HIDE_ADS:
++                return AuroraConfig.hideAds();
++            case AuroraConfig.KEEP_DELETED:
++                return AuroraConfig.keepDeleted();
++            default:
++                return false;
++        }
++    }
++
++    private void toggle(String key) {
++        final boolean turnOn = !isOn(key);
++        confirmRiskThen(turnOn, () -> {
++            AuroraConfig.set(key, turnOn);
++            listView.adapter.update(true);
++        });
++    }
++
++    private void toggleGhostAll() {
++        final boolean turnOn = !AuroraConfig.ghostAll();
++        confirmRiskThen(turnOn, () -> {
++            AuroraConfig.setGhostAll(turnOn);
++            listView.adapter.update(true);
++        });
++    }
++
++    /** Turning something off never asks; turning something on asks once, until the warning has been accepted. */
++    private void confirmRiskThen(boolean turnOn, Runnable action) {
++        final Context context = getParentActivity();
++        if (!turnOn || AuroraConfig.isRiskAcknowledged() || context == null) {
++            action.run();
++            return;
++        }
++        final AlertDialog.Builder builder = new AlertDialog.Builder(context, getResourceProvider());
++        builder.setTitle(AuroraText.t(T.RISK_TITLE));
++        builder.setMessage(AuroraText.t(T.RISK_TEXT));
++        builder.setPositiveButton(AuroraText.t(T.RISK_OK), (dialog, which) -> {
++            AuroraConfig.setRiskAcknowledged();
++            action.run();
++        });
++        builder.setNegativeButton(AuroraText.t(T.CANCEL), null);
++        showDialog(builder.create());
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
+new file mode 100644
+index 000000000..2e29e3739
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
+@@ -0,0 +1,84 @@
++package org.telegram.ui.Aurora;
++
++import org.telegram.messenger.LocaleController;
++
++import java.util.Locale;
++
++/**
++ * Texts of the Aurora screens: Ukrainian when the app language is Ukrainian, Russian or Belarusian,
++ * English otherwise. Kept in code (not in strings.xml) so that the Aurora patch stays in new files
++ * and a few small hooks.
++ */
++public final class AuroraText {
++
++    public enum T {
++        ROW_TITLE("Aurora", "Aurora"),
++        ROW_INFO("Привид, без реклами, видалені повідомлення", "Ghost mode, no ads, deleted messages"),
++        TITLE("Aurora", "Aurora"),
++
++        HEADER_GHOST("Режим привида", "Ghost mode"),
++        GHOST_ALL("Режим привида", "Ghost mode"),
++        GHOST_READ("Не повідомляти, що я прочитав", "Don't tell that I read"),
++        GHOST_TYPING("Не показувати «друкує…»", "Hide \"typing…\""),
++        GHOST_ONLINE("Не показувати, що я в мережі", "Hide that I'm online"),
++        GHOST_STORIES("Приховати перегляд історій", "Hide my story views"),
++        GHOST_INFO("Співрозмовник не побачить, що ви прочитали його повідомлення, пишете відповідь, були в мережі чи дивились історію. "
++                + "Для сервера ці чати лишаються непрочитаними (і на інших ваших пристроях). Щоб прочитати по-справжньому, вимкніть перемикач.",
++                "The other person won't see that you read their messages, are typing, were online or watched their story. "
++                        + "For the server these chats stay unread (also on your other devices). To really mark them as read, turn the switch off."),
++
++        HEADER_ADS("Реклама", "Ads"),
++        HIDE_ADS("Прибрати рекламу", "Hide ads"),
++        ADS_INFO("Не завантажувати спонсорські повідомлення в каналах і ботах, у пошуку та у відео. Вмикається після повторного відкриття чату.",
++                "Don't load sponsored messages in channels and bots, in search and in videos. Applies after the chat is opened again."),
++
++        HEADER_DELETED("Видалені повідомлення", "Deleted messages"),
++        KEEP_DELETED("Зберігати видалені", "Keep deleted messages"),
++        KEEP_INFO("Якщо співрозмовник чи адміністратор видалить повідомлення, воно залишиться у вас, а біля часу з’явиться позначка 🗑 "
++                + "(після повторного відкриття чату). Повідомлення, видалені до вмикання, повернути неможливо.",
++                "If the other person or an admin deletes a message, it stays on your side with a 🗑 mark next to the time "
++                        + "(after the chat is opened again). Messages deleted before you turned this on can't be brought back."),
++        CLEAR_MARKS("Скинути позначки 🗑", "Reset 🗑 marks"),
++        MARKS_CLEARED("Позначки скинуто", "Marks reset"),
++
++        RISK_TITLE("Увага", "Warning"),
++        RISK_TEXT("Ця функція суперечить Умовам використання API Telegram. Telegram може відкликати ключ api_id, з яким зібрано цей застосунок, "
++                + "і тоді він перестане підключатися. Увімкнути?",
++                "This feature goes against Telegram's API Terms of Use. Telegram may revoke the api_id this app was built with, "
++                        + "and then the app will stop connecting. Turn it on?"),
++        RISK_OK("Увімкнути", "Turn on"),
++        CANCEL("Скасувати", "Cancel");
++
++        final String uk;
++        final String en;
++
++        T(String uk, String en) {
++            this.uk = uk;
++            this.en = en;
++        }
++    }
++
++    private AuroraText() {
++    }
++
++    private static boolean ukrainian() {
++        String language = null;
++        try {
++            language = LocaleController.getLocaleStringIso639();
++        } catch (Throwable ignore) {
++        }
++        if (language == null || language.isEmpty()) {
++            language = Locale.getDefault().getLanguage();
++        }
++        final String lower = language.toLowerCase(Locale.ROOT);
++        return lower.startsWith("uk") || lower.startsWith("ru") || lower.startsWith("be");
++    }
++
++    public static String t(T key) {
++        return ukrainian() ? key.uk : key.en;
++    }
++
++    public static String f(T key, Object... args) {
++        return String.format(Locale.US, t(key), args);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+index 112b1421f..60ec93b32 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+@@ -15665,6 +15665,14 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+      * before a cell lays it out (RichWidgetBlock#estimateSafeArea).
+      */
+     public static String timeString(MessageObject current, MessageObject message, boolean edited, int editDate) {
++        final String time = timeStringPlain(current, message, edited, editDate);
++        if (!time.isEmpty() && org.telegram.ui.Aurora.AuroraDeleted.isMarked(current)) {
++            return org.telegram.ui.Aurora.AuroraDeleted.LABEL + time; // Aurora: the message was deleted by its author, we kept it
++        }
++        return time;
++    }
++
++    private static String timeStringPlain(MessageObject current, MessageObject message, boolean edited, int editDate) {
+         if (current.notime || current.isSponsored() || current.isQuickReply() || current.isWelcomeMessage()) {
+             return "";
+         } else if (current.scheduled && current.messageOwner.date == 0x7FFFFFFE) {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ThemesHorizontalListCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ThemesHorizontalListCell.java
 index 0ff4d685b..5f2c9d4a6 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ThemesHorizontalListCell.java
@@ -1344,10 +2138,10 @@ index 33cc74b6c..cf9ca1301 100644
              }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiChatChecker.java b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiChatChecker.java
 new file mode 100644
-index 000000000..59cab5da7
+index 000000000..1006189d1
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiChatChecker.java
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,303 @@
 +package org.telegram.ui.Gemini;
 +
 +import android.app.Activity;
@@ -1410,6 +2204,7 @@ index 000000000..59cab5da7
 +            final GeminiClient.Request request = new GeminiClient.Request();
 +            request.apiKey = GeminiConfig.getApiKey();
 +            request.model = GeminiConfig.getModel();
++            request.fallbackModels = GeminiConfig.getFallbackModels();
 +            request.systemPrompt = systemPrompt;
 +            request.userText = userText;
 +            request.maxOutputTokens = MAX_OUTPUT_TOKENS;
@@ -1844,10 +2639,10 @@ index 000000000..61bff6d6f
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiCheckSheet.java b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiCheckSheet.java
 new file mode 100644
-index 000000000..a7833d915
+index 000000000..c01093619
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiCheckSheet.java
-@@ -0,0 +1,373 @@
+@@ -0,0 +1,387 @@
 +package org.telegram.ui.Gemini;
 +
 +import static org.telegram.messenger.AndroidUtilities.dp;
@@ -1898,6 +2693,8 @@ index 000000000..a7833d915
 +    private Runnable secondaryAction;
 +    private Runnable resetCopyLabel;
 +    private String copyText;
++    private TextView loadingLabel;
++    private String requestedModel;
 +
 +    GeminiCheckSheet(BaseFragment fragment, GeminiChatChecker.Prepared prepared) {
 +        super(fragment.getParentActivity(), false, fragment.getResourceProvider());
@@ -1982,6 +2779,12 @@ index 000000000..a7833d915
 +        final GeminiClient.Call myCall = new GeminiClient.Call();
 +        call = myCall;
 +        final GeminiClient.Request request = prepared.toRequest();
++        requestedModel = request.model;
++        request.listener = (failedModel, nextModel, position, total) -> AndroidUtilities.runOnUIThread(() -> {
++            if (!released && myAttempt == attempt && loadingLabel != null) {
++                loadingLabel.setText(GeminiText.f(T.LOADING_FALLBACK, failedModel, nextModel, position, total));
++            }
++        });
 +        GeminiChatChecker.EXECUTOR.execute(() -> {
 +            GeminiClient.Result result;
 +            try {
@@ -2002,7 +2805,7 @@ index 000000000..a7833d915
 +    private void onResult(GeminiClient.Result result) {
 +        call = null;
 +        if (result.ok()) {
-+            showResult(GeminiVerdict.parse(result.text), result.truncated);
++            showResult(GeminiVerdict.parse(result.text), result.truncated, result.model);
 +        } else if (result.code != GeminiClient.ERR_CANCELLED) {
 +            showError(result);
 +        }
@@ -2021,13 +2824,15 @@ index 000000000..a7833d915
 +
 +        final TextView text = bodyText(GeminiText.t(T.SHEET_LOADING), 15, Theme.key_dialogTextGray2);
 +        text.setGravity(Gravity.CENTER_HORIZONTAL);
++        loadingLabel = text;
 +        body.addView(text, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 18));
 +
 +        setButtons(GeminiText.t(T.CLOSE), this::dismiss, null, null);
 +    }
 +
-+    private void showResult(GeminiVerdict verdict, boolean truncated) {
++    private void showResult(GeminiVerdict verdict, boolean truncated, String answeredBy) {
 +        body.removeAllViews();
++        loadingLabel = null;
 +
 +        if (!verdict.summary.isEmpty()) {
 +            addSection(GeminiText.t(T.SEC_SUMMARY), verdict.summary);
@@ -2042,6 +2847,9 @@ index 000000000..a7833d915
 +        if (truncated) {
 +            footnote += " " + GeminiText.t(T.TRUNCATED_NOTE);
 +        }
++        if (answeredBy != null && requestedModel != null && !answeredBy.equals(requestedModel)) {
++            footnote = GeminiText.f(T.ANSWERED_BY, answeredBy) + " " + footnote;
++        }
 +        final TextView note = bodyText(footnote, 12, Theme.key_dialogTextGray2);
 +        body.addView(note, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 14, 0, 0));
 +
@@ -2051,9 +2859,10 @@ index 000000000..a7833d915
 +
 +    private void showError(GeminiClient.Result result) {
 +        body.removeAllViews();
++        loadingLabel = null;
 +        copyText = null;
 +
-+        final TextView message = bodyText(GeminiText.error(result.code), 16, Theme.key_dialogTextBlack);
++        final TextView message = bodyText(GeminiText.error(result), 16, Theme.key_dialogTextBlack);
 +        body.addView(message, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 +        if (result.detail != null && result.httpStatus != 0) {
 +            final TextView detail = bodyText(GeminiText.f(T.SERVER_SAID, result.detail), 12, Theme.key_dialogTextGray2);
@@ -2223,10 +3032,10 @@ index 000000000..a7833d915
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiClient.java b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiClient.java
 new file mode 100644
-index 000000000..097b6a79f
+index 000000000..fc3ddedb5
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiClient.java
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,623 @@
 +package org.telegram.ui.Gemini;
 +
 +import com.google.gson.JsonArray;
@@ -2241,6 +3050,9 @@ index 000000000..097b6a79f
 +import java.net.HttpURLConnection;
 +import java.net.URL;
 +import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.LinkedHashSet;
++import java.util.List;
 +import java.util.Locale;
 +import java.util.regex.Pattern;
 +
@@ -2273,14 +3085,47 @@ index 000000000..097b6a79f
 +    public static final int ERR_TRUNCATED = 12;
 +    public static final int ERR_PROTOCOL = 13;
 +
++    /** The whole chain of models gets at most this long; the first attempt may use its full read timeout. */
++    public static final int DEFAULT_TOTAL_BUDGET_MS = 100_000;
++
 +    private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 +    private static final int MAX_DETAIL_CHARS = 240;
++    private static final int MAX_CHAIN = 8;
++    private static final int MIN_FALLBACK_ATTEMPT_MS = 8_000;
++    private static final int DEFAULT_RETRY_DELAY_MS = 900;
++    /** Two timeouts / refused connections in a row mean the network is down, not that the models are busy. */
++    private static final int MAX_NETWORK_FAILURES_IN_A_ROW = 2;
 +    private static final Pattern MODEL_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,79}");
++
++    /** Progress callback, called from the worker thread. It must be quick and must not throw. */
++    public interface Listener {
++        /**
++         * The client gives up on one model and tries the next one.
++         *
++         * @param failedModel the model that could not answer
++         * @param nextModel   the model that is tried now
++         * @param position    1-based position of {@code nextModel} in the chain
++         * @param total       number of models in the chain
++         */
++        void onFallback(String failedModel, String nextModel, int position, int total);
++    }
 +
 +    /** Parameters of one generateContent call. */
 +    public static final class Request {
 +        public String apiKey;
 +        public String model = DEFAULT_MODEL;
++        /**
++         * Models to try, in this order, when {@link #model} is overloaded, over its quota or unavailable.
++         * Blank, invalid and repeated names are ignored. May be null or empty: then only {@link #model} is used.
++         */
++        public List<String> fallbackModels;
++        /** Optional progress callback. May be null. */
++        public Listener listener;
++        /**
++         * For key tests: an HTTP 200 reply ends the search even when it holds no usable text,
++         * because it already proves that the key is accepted.
++         */
++        public boolean stopOnHttpOk;
 +        public String systemPrompt;
 +        public String userText;
 +        public int maxOutputTokens = 4096;
@@ -2298,13 +3143,27 @@ index 000000000..097b6a79f
 +        public final int httpStatus;
 +        /** Short server-side explanation, may be null. Never contains the API key. */
 +        public final String detail;
++        /** The model that produced this result: the one that answered, or the one the failure belongs to. May be null. */
++        public final String model;
++        /** How many different models were tried (1 when there was no fallback). */
++        public final int attempts;
 +
 +        Result(int code, String text, boolean truncated, int httpStatus, String detail) {
++            this(code, text, truncated, httpStatus, detail, null, 1);
++        }
++
++        Result(int code, String text, boolean truncated, int httpStatus, String detail, String model, int attempts) {
 +            this.code = code;
 +            this.text = text;
 +            this.truncated = truncated;
 +            this.httpStatus = httpStatus;
 +            this.detail = detail;
++            this.model = model;
++            this.attempts = attempts;
++        }
++
++        Result tagged(String newModel, int newAttempts) {
++            return new Result(code, text, truncated, httpStatus, detail, newModel, newAttempts);
 +        }
 +
 +        public boolean ok() {
@@ -2346,6 +3205,8 @@ index 000000000..097b6a79f
 +    private final String baseUrl;
 +    private final int connectTimeoutMs;
 +    private final int readTimeoutMs;
++    private final int totalBudgetMs;
++    private final int retryDelayMs;
 +
 +    public GeminiClient() {
 +        this(DEFAULT_BASE_URL, 15_000, 60_000);
@@ -2353,12 +3214,25 @@ index 000000000..097b6a79f
 +
 +    /** Test hook: lets unit tests point the client at a local mock server. */
 +    public GeminiClient(String baseUrl, int connectTimeoutMs, int readTimeoutMs) {
++        this(baseUrl, connectTimeoutMs, readTimeoutMs, DEFAULT_TOTAL_BUDGET_MS, DEFAULT_RETRY_DELAY_MS);
++    }
++
++    /** Test hook with the time limits of the model chain. */
++    public GeminiClient(String baseUrl, int connectTimeoutMs, int readTimeoutMs, int totalBudgetMs, int retryDelayMs) {
 +        this.baseUrl = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
 +        this.connectTimeoutMs = connectTimeoutMs;
 +        this.readTimeoutMs = readTimeoutMs;
++        this.totalBudgetMs = totalBudgetMs;
++        this.retryDelayMs = retryDelayMs;
 +    }
 +
-+    /** Blocking call: run it on a background thread. {@code call} may be null. */
++    /**
++     * Blocking call: run it on a background thread. {@code call} may be null.
++     * <p>
++     * Tries {@link Request#model} first and then every entry of {@link Request#fallbackModels} until one answers.
++     * It moves on only for problems that another model may not have (busy, over quota, unknown or retired name,
++     * empty or cut-off answer). A rejected key, a blocked region, a safety block or a cancel end the search at once.
++     */
 +    public Result generate(Request request, Call call) {
 +        if (request == null || request.apiKey == null || request.apiKey.trim().isEmpty()) {
 +            return fail(ERR_NO_KEY, 0, null);
@@ -2366,16 +3240,151 @@ index 000000000..097b6a79f
 +        if (request.userText == null || request.userText.isEmpty()) {
 +            return fail(ERR_BAD_REQUEST, 0, "empty prompt");
 +        }
-+        final String model = normalizeModel(request.model);
-+        if (model == null) {
++        final String primary = normalizeModel(request.model);
++        if (primary == null) {
 +            return fail(ERR_BAD_MODEL, 0, "invalid model name");
 +        }
-+        Result result = once(request, model, call, request.responseSchema != null);
++        final List<String> chain = buildChain(primary, request.fallbackModels);
++        final int minAttemptMs = Math.min(MIN_FALLBACK_ATTEMPT_MS, readTimeoutMs);
++        final long started = System.nanoTime();
++
++        final List<Result> failures = new ArrayList<>();
++        int networkFailures = 0;
++        int tried = 0;
++        for (int i = 0; i < chain.size(); i++) {
++            if (call != null && call.isCancelled()) {
++                return fail(ERR_CANCELLED, 0, null).tagged(chain.get(i), Math.max(1, tried));
++            }
++            int timeoutMs = readTimeoutMs;
++            if (i > 0) {
++                final long remainingMs = totalBudgetMs - (System.nanoTime() - started) / 1_000_000L;
++                if (remainingMs < minAttemptMs) {
++                    break; // out of time: report what we have instead of keeping the person waiting
++                }
++                timeoutMs = (int) Math.min(readTimeoutMs, remainingMs);
++                notifyFallback(request.listener, chain.get(i - 1), chain.get(i), i + 1, chain.size());
++            }
++            final String model = chain.get(i);
++            Result result = tryModel(request, model, call, timeoutMs);
++            tried++;
++            if (result.code == ERR_SERVER && chain.size() == 1) {
++                // nothing to fall back to: one quick retry, a 5xx is often momentary
++                if (!sleepCancellable(retryDelayMs, call)) {
++                    return fail(ERR_CANCELLED, 0, null).tagged(model, tried);
++                }
++                result = tryModel(request, model, call, timeoutMs);
++            }
++            result = result.tagged(model, tried);
++            if (result.ok() || !canTryAnotherModel(result.code) || (request.stopOnHttpOk && result.httpStatus == 200)) {
++                return result;
++            }
++            failures.add(result);
++            networkFailures = result.code == ERR_NETWORK ? networkFailures + 1 : 0;
++            if (networkFailures >= MAX_NETWORK_FAILURES_IN_A_ROW) {
++                break;
++            }
++        }
++        if (failures.isEmpty()) {
++            return fail(ERR_PROTOCOL, 0, "no attempt");
++        }
++        final Result best = pickFailure(failures);
++        return best.tagged(best.model, tried);
++    }
++
++    /** One model: the request itself and, if the model rejects structured output, the same request in plain mode. */
++    private Result tryModel(Request request, String model, Call call, int readTimeout) {
++        Result result = once(request, model, call, request.responseSchema != null, readTimeout);
 +        if (result.code == ERR_BAD_REQUEST && request.responseSchema != null && looksLikeSchemaProblem(result.detail)) {
 +            // Some models reject structured output: ask again in plain mode, the prompt still demands JSON.
-+            result = once(request, model, call, false);
++            result = once(request, model, call, false, readTimeout);
 +        }
 +        return result;
++    }
++
++    /** The chosen model first, then the fallbacks without repeats, invalid names and anything beyond the cap. */
++    static List<String> buildChain(String primary, List<String> fallbacks) {
++        final LinkedHashSet<String> set = new LinkedHashSet<>();
++        set.add(primary);
++        if (fallbacks != null) {
++            for (String name : fallbacks) {
++                if (set.size() >= MAX_CHAIN) {
++                    break;
++                }
++                if (name == null || name.trim().isEmpty()) {
++                    continue;
++                }
++                final String normalized = normalizeModel(name);
++                if (normalized != null) {
++                    set.add(normalized);
++                }
++            }
++        }
++        return new ArrayList<>(set);
++    }
++
++    /** True for problems that belong to one model (or to a moment) and may not exist on the next model. */
++    private static boolean canTryAnotherModel(int code) {
++        switch (code) {
++            case ERR_BAD_MODEL:
++            case ERR_QUOTA:
++            case ERR_SERVER:
++            case ERR_NETWORK:
++            case ERR_EMPTY:
++            case ERR_BAD_REQUEST:
++            case ERR_TRUNCATED:
++            case ERR_PROTOCOL:
++                return true;
++            default:
++                return false; // bad key, region, safety block, cancel: every model would say the same
++        }
++    }
++
++    /**
++     * Which of several failures to report: "busy" or "over the limit" is the most telling when the servers did answer;
++     * a plain network failure is the last choice because a later model usually reached the server.
++     */
++    private static Result pickFailure(List<Result> failures) {
++        for (Result r : failures) {
++            if (r.code == ERR_QUOTA || r.code == ERR_SERVER) {
++                return r;
++            }
++        }
++        for (Result r : failures) {
++            if (r.code != ERR_NETWORK) {
++                return r;
++            }
++        }
++        return failures.get(0);
++    }
++
++    private static void notifyFallback(Listener listener, String failedModel, String nextModel, int position, int total) {
++        if (listener == null) {
++            return;
++        }
++        try {
++            listener.onFallback(failedModel, nextModel, position, total);
++        } catch (Throwable ignore) {
++        }
++    }
++
++    /** @return false when the call was cancelled (or the thread interrupted) while waiting. */
++    private static boolean sleepCancellable(int ms, Call call) {
++        final long end = System.nanoTime() + ms * 1_000_000L;
++        while (true) {
++            if (call != null && call.isCancelled()) {
++                return false;
++            }
++            final long leftMs = (end - System.nanoTime()) / 1_000_000L;
++            if (leftMs <= 0) {
++                return true;
++            }
++            try {
++                Thread.sleep(Math.min(leftMs, 100L));
++            } catch (InterruptedException e) {
++                Thread.currentThread().interrupt();
++                return false;
++            }
++        }
 +    }
 +
 +    /** Returns a safe model id, or null if the name is not acceptable. Blank means the default. */
@@ -2390,7 +3399,7 @@ index 000000000..097b6a79f
 +        return MODEL_NAME.matcher(m).matches() ? m : null;
 +    }
 +
-+    private Result once(Request request, String model, Call call, boolean useSchema) {
++    private Result once(Request request, String model, Call call, boolean useSchema, int readTimeout) {
 +        HttpURLConnection conn = null;
 +        try {
 +            final byte[] body = buildBody(request, useSchema).getBytes(StandardCharsets.UTF_8);
@@ -2404,7 +3413,7 @@ index 000000000..097b6a79f
 +            }
 +            conn.setRequestMethod("POST");
 +            conn.setConnectTimeout(connectTimeoutMs);
-+            conn.setReadTimeout(readTimeoutMs);
++            conn.setReadTimeout(readTimeout);
 +            conn.setInstanceFollowRedirects(false);
 +            conn.setUseCaches(false);
 +            conn.setDoOutput(true);
@@ -2652,16 +3661,20 @@ index 000000000..097b6a79f
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiConfig.java b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiConfig.java
 new file mode 100644
-index 000000000..dfc5cb2bf
+index 000000000..99b94c8db
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiConfig.java
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,172 @@
 +package org.telegram.ui.Gemini;
 +
 +import android.content.Context;
 +import android.content.SharedPreferences;
 +
 +import org.telegram.messenger.ApplicationLoader;
++
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.List;
 +
 +/**
 + * Settings of the "Check chat" feature.
@@ -2676,6 +3689,21 @@ index 000000000..dfc5cb2bf
 +    private static final String KEY_MODEL = "model";
 +    private static final String KEY_COUNT = "max_messages";
 +    private static final String KEY_CONSENT = "consent_v1";
++    private static final String KEY_FALLBACK = "fallback_models";
++
++    /**
++     * Models tried, in this order, after the chosen one is busy or unavailable. "-latest" names are aliases that
++     * Google keeps pointing at current models; a retired name simply answers 404 and is skipped.
++     * The slow and strictly limited Pro model is the last resort.
++     */
++    private static final String[] FALLBACK_MODELS = {
++            "gemini-flash-latest",
++            "gemini-flash-lite-latest",
++            "gemini-2.5-flash",
++            "gemini-2.5-flash-lite",
++            "gemini-2.0-flash",
++            "gemini-pro-latest",
++    };
 +
 +    public static final int[] COUNT_CHOICES = {30, 60, 100, 200};
 +    public static final int DEFAULT_COUNT = 100;
@@ -2768,6 +3796,23 @@ index 000000000..dfc5cb2bf
 +        }
 +        prefs().edit().putString(KEY_MODEL, normalized).apply();
 +        return true;
++    }
++
++    /** Whether other models are tried when the chosen one is busy. On by default. */
++    public static boolean isFallbackEnabled() {
++        return prefs().getBoolean(KEY_FALLBACK, true);
++    }
++
++    public static void setFallbackEnabled(boolean enabled) {
++        prefs().edit().putBoolean(KEY_FALLBACK, enabled).apply();
++    }
++
++    /** The models to try after the chosen one; empty when the switch is off. */
++    public static List<String> getFallbackModels() {
++        if (!isFallbackEnabled()) {
++            return Collections.emptyList();
++        }
++        return Arrays.asList(FALLBACK_MODELS);
 +    }
 +
 +    public static int getMaxMessages() {
@@ -2933,10 +3978,10 @@ index 000000000..a9b7260ee
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiSettingsActivity.java
 new file mode 100644
-index 000000000..3edaf5090
+index 000000000..b16e0f303
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiSettingsActivity.java
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,346 @@
 +package org.telegram.ui.Gemini;
 +
 +import static org.telegram.messenger.AndroidUtilities.dp;
@@ -2978,6 +4023,7 @@ index 000000000..3edaf5090
 +    private static final int ID_TEST = 4;
 +    private static final int ID_GET_KEY = 5;
 +    private static final int ID_REMOVE = 6;
++    private static final int ID_FALLBACK = 7;
 +
 +    private static final String KEYS_URL = "https://aistudio.google.com/apikey";
 +
@@ -3021,7 +4067,8 @@ index 000000000..3edaf5090
 +        items.add(UItem.asHeader(GeminiText.t(T.HEADER_CONNECTION)));
 +        items.add(UItem.asButton(ID_KEY, GeminiText.t(T.API_KEY), hasKey ? GeminiConfig.maskedKey() : GeminiText.t(T.NOT_SET)));
 +        items.add(UItem.asButton(ID_MODEL, GeminiText.t(T.MODEL), GeminiConfig.getModel()));
-+        items.add(UItem.asShadow(null));
++        items.add(UItem.asCheck(ID_FALLBACK, GeminiText.t(T.FALLBACK_TITLE)).setChecked(GeminiConfig.isFallbackEnabled()));
++        items.add(UItem.asShadow(GeminiText.t(T.FALLBACK_INFO)));
 +
 +        items.add(UItem.asButton(ID_TEST, GeminiText.t(testing ? T.TESTING : T.TEST_KEY)).accent());
 +        items.add(UItem.asButton(ID_GET_KEY, GeminiText.t(T.GET_KEY)).accent());
@@ -3046,6 +4093,10 @@ index 000000000..3edaf5090
 +                break;
 +            case ID_COUNT:
 +                showCountDialog();
++                break;
++            case ID_FALLBACK:
++                GeminiConfig.setFallbackEnabled(!GeminiConfig.isFallbackEnabled());
++                listView.adapter.update(true);
 +                break;
 +            case ID_TEST:
 +                testKey();
@@ -3235,6 +4286,8 @@ index 000000000..3edaf5090
 +        final GeminiClient.Request request = new GeminiClient.Request();
 +        request.apiKey = key;
 +        request.model = GeminiConfig.getModel();
++        request.fallbackModels = GeminiConfig.getFallbackModels();
++        request.stopOnHttpOk = true;
 +        request.systemPrompt = "Reply with the single word OK.";
 +        request.userText = "ping";
 +        request.maxOutputTokens = 64;
@@ -3259,7 +4312,7 @@ index 000000000..3edaf5090
 +                if (finalResult.ok() || finalResult.httpStatus == 200) {
 +                    BulletinFactory.of(this).createSuccessBulletin(GeminiText.t(T.KEY_WORKS)).show();
 +                } else if (finalResult.code != GeminiClient.ERR_CANCELLED) {
-+                    BulletinFactory.of(this).createErrorBulletin(GeminiText.error(finalResult.code)).show();
++                    BulletinFactory.of(this).createErrorBulletin(GeminiText.error(finalResult)).show();
 +                }
 +            });
 +        });
@@ -3277,10 +4330,10 @@ index 000000000..3edaf5090
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiText.java b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiText.java
 new file mode 100644
-index 000000000..1fa22e6b8
+index 000000000..e67bb9868
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiText.java
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,192 @@
 +package org.telegram.ui.Gemini;
 +
 +import org.telegram.messenger.LocaleController;
@@ -3372,6 +4425,16 @@ index 000000000..1fa22e6b8
 +        RETRY("Спробувати ще раз", "Try again"),
 +        SERVER_SAID("Відповідь сервера: %s", "Server said: %s"),
 +
++        FALLBACK_TITLE("Перебирати моделі автоматично", "Switch models automatically"),
++        FALLBACK_INFO("Якщо вибрана модель зайнята чи недоступна, застосунок сам спробує інші моделі Gemini.",
++                "If the chosen model is busy or unavailable, the app tries other Gemini models by itself."),
++        LOADING_FALLBACK("Модель %1$s не відповіла. Пробую %2$s (%3$d з %4$d)…", "Model %1$s did not answer. Trying %2$s (%3$d of %4$d)…"),
++        ANSWERED_BY("Відповіла модель %s: вибрана була зайнята або недоступна.", "Answered by %s: the chosen model was busy or unavailable."),
++        ERR_SERVER_ALL("Усі випробувані моделі Gemini (%d) зараз зайняті або недоступні. Спробуйте за хвилину.",
++                "All the Gemini models that were tried (%d) are busy or unavailable right now. Try again in a minute."),
++        ERR_QUOTA_ALL("Ліміт запитів вичерпано на всіх випробуваних моделях (%d). Спробуйте трохи пізніше.",
++                "The request limit is used up on all the models that were tried (%d). Try again a bit later."),
++
 +        ERR_BAD_KEY("Ключ не підійшов. Перевірте його в Google AI Studio й вставте знову.", "The key was rejected. Check it in Google AI Studio and paste it again."),
 +        ERR_BAD_MODEL("Такої моделі немає. Перевірте назву моделі в налаштуваннях.", "This model does not exist. Check the model name in settings."),
 +        ERR_QUOTA("Перевищено ліміт запитів Gemini. Спробуйте трохи пізніше.", "The Gemini request limit was exceeded. Try again a bit later."),
@@ -3412,6 +4475,19 @@ index 000000000..1fa22e6b8
 +
 +    public static String f(T key, Object... args) {
 +        return String.format(Locale.US, t(key), args);
++    }
++
++    /** Message for a failed request; says so when several models were tried. */
++    public static String error(GeminiClient.Result result) {
++        if (result.attempts > 1) {
++            if (result.code == GeminiClient.ERR_SERVER) {
++                return f(T.ERR_SERVER_ALL, result.attempts);
++            }
++            if (result.code == GeminiClient.ERR_QUOTA) {
++                return f(T.ERR_QUOTA_ALL, result.attempts);
++            }
++        }
++        return error(result.code);
 +    }
 +
 +    /** Human readable message for a failed request. */
@@ -3570,37 +4646,93 @@ index 000000000..fd52627b8
 +        return t;
 +    }
 +}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/NewsAds.java b/TMessagesProj/src/main/java/org/telegram/ui/NewsAds.java
+index f18842b66..bba59e05c 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/NewsAds.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/NewsAds.java
+@@ -116,6 +116,7 @@ public class NewsAds {
+         /** Asks for more ads, unless some wait, a request runs or the server had none this session. */
+         public void load(int classGuid, Runnable onLoaded) {
+             if (loading || exhausted || !pending.isEmpty()) return;
++            if (org.telegram.ui.Aurora.AuroraConfig.hideAds()) return;
+             loading = true;
+             TL_feed.TL_feed_getSponsoredMessages req = new TL_feed.TL_feed_getSponsoredMessages();
+             req.for_you = forYou;
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
-index 58639adf6..6c614fabf 100644
+index 58639adf6..c51919894 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
-@@ -129,6 +129,8 @@ import org.telegram.ui.Components.UniversalAdapter;
+@@ -129,6 +129,10 @@ import org.telegram.ui.Components.UniversalAdapter;
  import org.telegram.ui.Components.UniversalRecyclerView;
  import org.telegram.utils.glass.source.GlassSourceRenderNode;
  import org.telegram.ui.Components.voip.VoIPHelper;
++import org.telegram.ui.Aurora.AuroraSettingsActivity;
++import org.telegram.ui.Aurora.AuroraText;
 +import org.telegram.ui.Gemini.GeminiSettingsActivity;
 +import org.telegram.ui.Gemini.GeminiText;
  import org.telegram.ui.Stars.StarsController;
  import org.telegram.ui.Stars.StarsIntroActivity;
  import org.telegram.ui.Stories.recorder.ButtonWithCounterView;
-@@ -804,6 +806,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
+@@ -804,6 +808,8 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
          items.add(SettingCell.Factory.of(8, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom, R.drawable.settings_devices, getString(R.string.SettingsDevices), getString(R.string.SettingsDevicesInfo)));
          items.add(SettingCell.Factory.of(9, IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom, R.drawable.settings_power, getString(R.string.SettingsPowerSaving), getString(R.string.SettingsPowerSavingInfo)));
          items.add(SettingCell.Factory.of(10, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_language, getString(R.string.SettingsLanguage), LocaleController.getCurrentLanguageName()));
 +        items.add(SettingCell.Factory.of(28, 0xFF8E7DF7, 0xFF6B5BE2, R.drawable.settings_ai, GeminiText.t(GeminiText.T.ROW_TITLE), GeminiText.t(GeminiText.T.ROW_INFO)));
++        items.add(SettingCell.Factory.of(29, 0xFF3DDBB0, 0xFF14A38B, R.drawable.settings_aurora, AuroraText.t(AuroraText.T.ROW_TITLE), AuroraText.t(AuroraText.T.ROW_INFO)));
  
          items.add(UItem.asShadow(null));
          if (!walletAbove && getMessagesController().config.walletAvailable.get()) {
-@@ -943,6 +946,9 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
+@@ -943,6 +949,12 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
              case 10:
                  presentSettingFragment(new LanguageSelectActivity());
                  break;
 +            case 28:
 +                presentSettingFragment(new GeminiSettingsActivity());
 +                break;
++            case 29:
++                presentSettingFragment(new AuroraSettingsActivity());
++                break;
  
              case 11:
                  presentSettingFragment(new PremiumPreviewFragment("settings"));
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java
+index 3e0b6b5ba..fbfb04ed4 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java
+@@ -1342,10 +1342,12 @@ public class StoriesController {
+             if (!profile) {
+                 storiesStorage.updateMaxReadId(dialogId, newReadId);
+             }
+-            TL_stories.TL_stories_readStories req = new TL_stories.TL_stories_readStories();
+-            req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
+-            req.max_id = storyItem.id;
+-            ConnectionsManager.getInstance(currentAccount).sendRequest(req, null);
++            if (!org.telegram.ui.Aurora.AuroraConfig.noStoryViews()) {
++                TL_stories.TL_stories_readStories req = new TL_stories.TL_stories_readStories();
++                req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
++                req.max_id = storyItem.id;
++                ConnectionsManager.getInstance(currentAccount).sendRequest(req, null);
++            }
+             NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.storiesReadUpdated);
+             return true;
+         }
+@@ -3770,10 +3772,12 @@ public class StoriesController {
+             if (seenStories.contains(storyId)) return false;
+             seenStories.add(storyId);
+             saveCache();
+-            TL_stories.TL_stories_incrementStoryViews req = new TL_stories.TL_stories_incrementStoryViews();
+-            req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
+-            req.id.add(storyId);
+-            ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> {});
++            if (!org.telegram.ui.Aurora.AuroraConfig.noStoryViews()) {
++                TL_stories.TL_stories_incrementStoryViews req = new TL_stories.TL_stories_incrementStoryViews();
++                req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
++                req.id.add(storyId);
++                ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> {});
++            }
+             NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.storiesReadUpdated);
+             return true;
+         }
 diff --git a/TMessagesProj/src/main/res/drawable/msg_ai.xml b/TMessagesProj/src/main/res/drawable/msg_ai.xml
 new file mode 100644
 index 000000000..e84f1b5ad
@@ -3638,6 +4770,23 @@ index 000000000..d9b8886f5
 +<path
 +    android:fillColor="#FFFFFF"
 +    android:pathData="M54,8 Q55.8,16.2 64,18 Q55.8,19.8 54,28 Q52.2,19.8 44,18 Q52.2,16.2 54,8 Z" />
++</vector>
+diff --git a/TMessagesProj/src/main/res/drawable/settings_aurora.xml b/TMessagesProj/src/main/res/drawable/settings_aurora.xml
+new file mode 100644
+index 000000000..cd4678e3f
+--- /dev/null
++++ b/TMessagesProj/src/main/res/drawable/settings_aurora.xml
+@@ -0,0 +1,11 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="72dp"
++    android:height="72dp"
++    android:viewportWidth="72"
++    android:viewportHeight="72">
++    <!-- A ghost: the body runs clockwise, both eyes run counter-clockwise and are cut out. -->
++    <path
++        android:fillColor="#FFFFFFFF"
++        android:pathData="M16,58 L16,34 A20,20 0 0 1 56,34 L56,58 L49.33,52 L42.67,58 L36,52 L29.33,58 L22.67,52 Z M24.5,34 a3.5,3.5 0 1 0 7,0 a3.5,3.5 0 1 0 -7,0 Z M40.5,34 a3.5,3.5 0 1 0 7,0 a3.5,3.5 0 1 0 -7,0 Z" />
 +</vector>
 diff --git a/TMessagesProj_App/build.gradle b/TMessagesProj_App/build.gradle
 index 730e45cce..edb681170 100644
