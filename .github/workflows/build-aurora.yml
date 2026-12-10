@@ -6,7 +6,8 @@
 #   там Add file -> Create new file, у полі імені введіть лише: build-aurora.yml
 #   (шлях зверху має бути  Telegram-Android / .github / workflows /  ), вставте цей текст -> Commit.
 # Потім завантажте aurora-gemini-13.4.3.patch у корінь форку (Add file -> Upload files, замінити старий):
-# збірка запуститься сама. Вручну: Actions -> Build Aurora -> Run workflow.
+# збірка запуститься сама. Збірка також запускається сама, коли ви замінюєте цей файл build-aurora.yml.
+# Вручну: Actions -> Build Aurora -> Run workflow.
 # У Secrets мають бути TG_API_ID і TG_API_HASH (вони вже є).
 #
 # Що вміє цей файл (порівняно з build-apk-diag.yml):
@@ -15,8 +16,9 @@
 #  2. ПОСТІЙНИЙ ключ підпису: перша збірка створює ключ і ховає його в приватну чернетку релізу aurora-keystore,
 #     наступні беруть той самий ключ. Тому нова збірка ставиться ПОВЕРХ попередньої, дані й вхід у Telegram лишаються.
 #     (Лише один раз, при переході на постійний ключ, стару збірку треба видалити.)
-#  3. APK кладеться в приватну чернетку релізу apk-N (бачите лише ви, у ZIP його немає, публічно його не викладаємо:
-#     в APK вшито ваш api_hash). Публічним є тільки звіт report-N без секретів;
+#  3. APK кладеться в приватну чернетку релізу apk-N (Releases, вгорі, позначка Draft; бачите лише ви) і ЩЕ ОДИН раз -
+#     запасним шляхом в Artifacts самого запуску (Actions -> запуск -> внизу Artifacts -> aurora-apk, ZIP, 3 дні).
+#     Публічно APK не викладаємо: в ньому вшито ваш api_hash. Публічним є тільки звіт report-N без секретів;
 #  4. APK ставиться і запускається на емуляторі Android 16 за тими самими правилами, що й на телефоні.
 name: Build Aurora
 
@@ -30,6 +32,7 @@ on:
   push:
     paths:
       - "aurora-gemini-13.4.3.patch"
+      - ".github/workflows/build-aurora.yml"
 
 permissions:
   contents: write
@@ -219,6 +222,16 @@ jobs:
           fi
           ls -lh "$GITHUB_WORKSPACE/out"
 
+      # Запасний шлях до APK, як у старій збірці: Actions -> цей запуск -> Artifacts -> aurora-apk (ZIP, 3 дні).
+      # У публічному форку артефакти бачать усі, хто ввійшов у GitHub, тому після завантаження його можна видалити (кошик).
+      - name: Upload the APK as an artifact (kept for 3 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: aurora-apk
+          path: out/*.apk
+          retention-days: 3
+          if-no-files-found: warn
+
       - name: Inspect APK
         continue-on-error: true
         run: |
@@ -391,8 +404,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           JOB_STATUS: ${{ job.status }}
         run: |
+          RC=0
+          # 1) чернетка з APK (до трьох спроб; напівстворену чернетку перед повтором прибираємо)
+          ASSETS="$(ls "$GITHUB_WORKSPACE"/out/*.apk 2>/dev/null || true)"
+          DRAFT_STATE="не створювалась: APK не знайдено"
+          if [ -n "$ASSETS" ]; then
+            DRAFT_STATE="НЕ вдалося створити (причина в журналі цього кроку)"
+            for TRY in 1 2 3; do
+              if gh release create "apk-$RUN_NO" $ASSETS --draft --repo "$GITHUB_REPOSITORY" --title "APK збірки $RUN_NO" \
+                   --notes "Чернетка: бачите лише ви. У APK вшито ваш api_hash, тому його не публікуємо." --target "$GITHUB_SHA"; then
+                DRAFT_STATE="створено (Releases, вгорі, позначка Draft)"
+                break
+              fi
+              echo "Спроба $TRY не вдалася. Прибираю напівстворену чернетку й пробую ще раз."
+              for RID in $(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"apk-$RUN_NO\") | .id"); do
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$RID" || true
+              done
+              sleep 20
+            done
+            case "$DRAFT_STATE" in створено*) ;; *) RC=1 ;; esac
+          fi
+          # 2) публічний звіт без секретів
           {
             echo "Збірка №$RUN_NO: Telegram ${TG_VERSION:-?} + Aurora (основа ${AURORA_BASE:0:9}). Стан збірки на момент публікації: $JOB_STATUS. Ключ підпису: ${KEY_STATE:-невідомо} (restored = оновлення ставиться поверх старої збірки; new = перший запуск, стару збірку треба видалити)."
+            echo
+            echo "**Де взяти APK.** Спосіб 1: Releases, угорі чернетка «APK збірки $RUN_NO» (позначка Draft), у ній app.apk. Спосіб 2: Actions, цей запуск, внизу сторінки розділ Artifacts, файл aurora-apk (ZIP, зберігається 3 дні). Чернетка APK: $DRAFT_STATE."
             echo
             for f in /tmp/apk-info.txt /tmp/deep.txt "$GITHUB_WORKSPACE/emulator-report.txt"; do
               if [ -s "$f" ]; then
@@ -402,14 +438,8 @@ jobs:
             echo "### gradle.log (останні рядки)"; echo '```'; tail -n 60 /tmp/gradle.log 2>/dev/null | sed -E 's/\b[0-9a-fA-F]{32}\b/<hex32>/g'; echo '```'
           } > /tmp/notes.md || true
           cat /tmp/notes.md >> "$GITHUB_STEP_SUMMARY" || true
-          RC=0
           PROBE=/tmp/probe/aurora-probe.apk
           [ -s "$PROBE" ] || PROBE=""
-          ASSETS="$(ls "$GITHUB_WORKSPACE"/out/*.apk 2>/dev/null || true)"
-          if [ -n "$ASSETS" ]; then
-            gh release create "apk-$RUN_NO" $ASSETS --draft --repo "$GITHUB_REPOSITORY" --title "APK збірки $RUN_NO" \
-              --notes "Чернетка: бачите лише ви. У APK вшито ваш api_hash, тому його не публікуємо." --target "$GITHUB_SHA" || RC=1
-          fi
           gh release create "report-$RUN_NO" $PROBE --repo "$GITHUB_REPOSITORY" --title "Звіт збірки $RUN_NO" \
             --notes-file /tmp/notes.md --target "$GITHUB_SHA" || RC=1
           exit $RC
