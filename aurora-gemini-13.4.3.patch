@@ -1269,8 +1269,21 @@ index c4a36329a..682e76025 100644
          }
          return betaApp;
      }
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java b/TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java
+index 2006a96c0..1b118e3a0 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java
+@@ -299,7 +299,7 @@ public class FileLoadOperation {
+     }
+ 
+     private void updateParams() {
+-        if ((preloadPrefixSize > 0 || MessagesController.getInstance(currentAccount).config.getfileExperimentalParams.get()) && !forceSmallChunk) {
++        if ((preloadPrefixSize > 0 || org.telegram.ui.Aurora.AuroraConfig.fastDownloads() || MessagesController.getInstance(currentAccount).config.getfileExperimentalParams.get()) && !forceSmallChunk) {
+             downloadChunkSizeBig = 1024 * 512;
+             maxDownloadRequests = 8;
+             maxDownloadRequestsBig = 8;
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
-index 5e8a3a77a..cc87f8fe0 100644
+index 5e8a3a77a..04736d73c 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
 @@ -87,6 +87,8 @@ import org.telegram.ui.ActionBar.ActionBarLayout;
@@ -1395,7 +1408,15 @@ index 5e8a3a77a..cc87f8fe0 100644
              } else if (baseUpdate instanceof TL_update.TL_updateChannel) {
                  if (BuildVars.LOGS_ENABLED) {
                      TL_update.TL_updateChannel update = (TL_update.TL_updateChannel) baseUpdate;
-@@ -19904,6 +19921,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -18079,6 +18096,7 @@ public class MessagesController extends BaseController implements NotificationCe
+                 for (int a = 0, size2 = messageObjects.size(); a < size2; a++) {
+                     messagesRes.messages.add(messageObjects.get(a).messageOwner);
+                 }
++                org.telegram.ui.Aurora.AuroraEdits.remember(getMessagesStorage(), currentAccount, editingMessages.keyAt(b), messageObjects);
+                 getMessagesStorage().putMessages(messagesRes, editingMessages.keyAt(b), -2, 0, false, 0, 0);
+             }
+             LongSparseArray<ArrayList<MessageObject>> editingMessagesFinal = editingMessages;
+@@ -19904,6 +19922,9 @@ public class MessagesController extends BaseController implements NotificationCe
      }
  
      public SponsoredMessagesInfo getSponsoredMessages(long dialogId) {
@@ -1476,6 +1497,33 @@ index 6e43132bf..3008bc842 100644
                  final String method = getMessagesController().config.translationsAutoEnabled.get();
                  if ("alternative".equals(method) || "system".equals(method)) {
                      final String toLanguage = pendingTranslation1.language;
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java
+index 3abf7992b..94bfda6fb 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java
+@@ -26,7 +26,7 @@ public class UserConfig extends BaseController {
+ 
+     public static int selectedAccount;
+     public final static int MAX_ACCOUNT_DEFAULT_COUNT = 3;
+-    public final static int MAX_ACCOUNT_COUNT = 4;
++    public final static int MAX_ACCOUNT_COUNT = 5;
+ 
+     private final Object sync = new Object();
+     private volatile boolean configLoaded;
+@@ -123,7 +123,12 @@ public class UserConfig extends BaseController {
+     }
+ 
+     public static int getMaxAccountCount() {
+-        return hasPremiumOnAccounts() ? 5 : 3;
++        return canAddMoreAccounts() ? 5 : 3;
++    }
++
++    /** More than the free number of accounts may be added: Premium on one of the accounts, or the Aurora switch. */
++    public static boolean canAddMoreAccounts() {
++        return hasPremiumOnAccounts() || org.telegram.ui.Aurora.AuroraConfig.moreAccounts();
+     }
+ 
+     public int getNewMessageId() {
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/video/VideoAds.java b/TMessagesProj/src/main/java/org/telegram/messenger/video/VideoAds.java
 index d3f942b01..0630f0af7 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/video/VideoAds.java
@@ -1619,10 +1667,10 @@ index 46ea8f004..0de2be713 100644
                  final TLRPC.TL_contacts_getSponsoredPeers req = new TLRPC.TL_contacts_getSponsoredPeers();
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
 new file mode 100644
-index 000000000..6930d4b87
+index 000000000..5209b4d12
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,251 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.content.Context;
@@ -1652,11 +1700,28 @@ index 000000000..6930d4b87
 +    public static final String CONFIRM_CALLS = "confirm_calls";
 +    public static final String CONFIRM_STICKERS = "confirm_stickers";
 +    public static final String MESSAGE_DETAILS = "message_details";
++    public static final String MORE_ACCOUNTS = "more_accounts";
++    public static final String HIDE_KEYBOARD = "hide_keyboard_scroll";
++    public static final String JUMP_START = "jump_to_start";
++    public static final String FAST_DOWNLOADS = "fast_downloads";
++    public static final String EDIT_HISTORY = "edit_history";
++    public static final String OLD_LOOK = "old_look";
++
++    private static final String STICKER_PERCENT = "sticker_percent";
++
++    /** The sizes offered in the settings, in percent of the size Telegram uses. */
++    public static final int[] STICKER_PRESETS = {50, 75, 100, 125, 150};
++    public static final int STICKER_MIN = 50;
++    public static final int STICKER_MAX = 150;
++    public static final int STICKER_DEFAULT = 100;
 +
 +    private static final String RISK_ACK = "risk_ack_v1";
 +    private static final String TRANSLATE_CONSENT = "translate_consent_v1";
 +
 +    private static volatile SharedPreferences prefs;
++
++    /** -1 until it is read for the first time, then 0 or 1 until the process ends; see {@link #oldLook()}. */
++    private static volatile int oldLookApplied = -1;
 +
 +    private AuroraConfig() {
 +    }
@@ -1755,6 +1820,85 @@ index 000000000..6930d4b87
 +    /** Add "Message details" (ids, exact time, forward and edit info) to the message menu. */
 +    public static boolean messageDetails() {
 +        return get(MESSAGE_DETAILS);
++    }
++
++    /** Up to five accounts without Premium (the limit of three is only in the app). */
++    public static boolean moreAccounts() {
++        return get(MORE_ACCOUNTS);
++    }
++
++    /** Hide the keyboard when the chat list is dragged. */
++    public static boolean hideKeyboardOnScroll() {
++        return get(HIDE_KEYBOARD);
++    }
++
++    /** Add "To the start of the chat" to the chat menu. */
++    public static boolean jumpToStart() {
++        return get(JUMP_START);
++    }
++
++    /** Download files in bigger parts and with more requests at once (what Telegram does with its own test flag). */
++    public static boolean fastDownloads() {
++        return get(FAST_DOWNLOADS);
++    }
++
++    /** Remember the old text of messages that are edited and show it in the message menu. */
++    public static boolean editHistory() {
++        return get(EDIT_HISTORY);
++    }
++
++    /**
++     * The old look of Telegram for Android: the ☰ button and a menu that slides in from the left instead of the tabs at
++     * the bottom. The screens are built once when the app starts, so this is read once and stays the same until the
++     * process ends (every part of the interface agrees with every other part); what the person chose in the settings is
++     * {@link #oldLookChosen()} and it is applied after the app is restarted.
++     */
++    public static boolean oldLook() {
++        int value = oldLookApplied;
++        if (value < 0) {
++            value = get(OLD_LOOK) ? 1 : 0;
++            oldLookApplied = value;
++        }
++        return value == 1;
++    }
++
++    /** The state of the switch in the settings (applied only after a restart, see {@link #oldLook()}). */
++    public static boolean oldLookChosen() {
++        return get(OLD_LOOK);
++    }
++
++    /** Written at once (not in the background): the app is usually restarted right after this. */
++    public static void setOldLook(boolean value) {
++        try {
++            prefs().edit().putBoolean(OLD_LOOK, value).commit();
++        } catch (Throwable ignore) {
++        }
++    }
++
++    /** Keeps a stored value inside the range the settings offer, so a damaged value never makes stickers invisible. */
++    static int clampSticker(int percent) {
++        return Math.max(STICKER_MIN, Math.min(STICKER_MAX, percent));
++    }
++
++    /** The size of stickers in chats in percent of the usual one: 50 to 150, 100 = as in Telegram. */
++    public static int stickerPercent() {
++        try {
++            return clampSticker(prefs().getInt(STICKER_PERCENT, STICKER_DEFAULT));
++        } catch (Throwable ignore) {
++            return STICKER_DEFAULT;
++        }
++    }
++
++    public static void setStickerPercent(int percent) {
++        try {
++            prefs().edit().putInt(STICKER_PERCENT, clampSticker(percent)).apply();
++        } catch (Throwable ignore) {
++        }
++    }
++
++    /** {@link #stickerPercent()} as a factor that multiplies the usual size; exactly 1 when nothing was changed. */
++    public static float stickerFactor() {
++        return stickerPercent() / 100f;
 +    }
 +
 +    /** True when every part of the ghost mode is on. */
@@ -1972,6 +2116,1014 @@ index 000000000..3eec7578e
 +            store().clear();
 +        } catch (Throwable ignore) {
 +        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDrawer.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDrawer.java
+new file mode 100644
+index 000000000..f8a8e3503
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDrawer.java
+@@ -0,0 +1,524 @@
++package org.telegram.ui.Aurora;
++
++import android.animation.Animator;
++import android.animation.AnimatorListenerAdapter;
++import android.animation.ValueAnimator;
++import android.content.Context;
++import android.graphics.PorterDuff;
++import android.graphics.PorterDuffColorFilter;
++import android.os.Bundle;
++import android.text.TextUtils;
++import android.view.Gravity;
++import android.view.MotionEvent;
++import android.view.VelocityTracker;
++import android.view.View;
++import android.view.ViewConfiguration;
++import android.widget.FrameLayout;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++
++import org.telegram.PhoneFormat.PhoneFormat;
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.FileLog;
++import org.telegram.messenger.LocaleController;
++import org.telegram.messenger.R;
++import org.telegram.messenger.UserConfig;
++import org.telegram.messenger.UserObject;
++import org.telegram.messenger.browser.Browser;
++import org.telegram.tgnet.TLRPC;
++import org.telegram.ui.ActionBar.BaseFragment;
++import org.telegram.ui.ActionBar.Theme;
++import org.telegram.ui.CallLogActivity;
++import org.telegram.ui.ChatActivity;
++import org.telegram.ui.Components.AvatarDrawable;
++import org.telegram.ui.Components.BackupImageView;
++import org.telegram.ui.Components.CubicBezierInterpolator;
++import org.telegram.ui.Components.LayoutHelper;
++import org.telegram.ui.ContactsActivity;
++import org.telegram.ui.GroupCreateActivity;
++import org.telegram.ui.InviteContactsActivity;
++import org.telegram.ui.LaunchActivity;
++import org.telegram.ui.LoginActivity;
++import org.telegram.ui.ProfileActivity;
++import org.telegram.ui.SettingsActivity;
++
++/**
++ * The side menu of the old Telegram look: a panel that slides in from the left edge, with the profile on top,
++ * the other accounts and the list of places (profile, new group, contacts, calls, saved messages, settings, ...).
++ * <p>
++ * Telegram 13 removed the old drawer together with its code and replaced it with tabs at the bottom, so this is
++ * a small panel of its own. It lives in a view that is added once to the main container of the activity, covers
++ * the whole screen only while it is open and does nothing at all while the "old look" switch is off.
++ */
++public final class AuroraDrawer {
++
++    private static DrawerView view;
++
++    private AuroraDrawer() {
++    }
++
++    /** True from the moment the panel starts to open until it is completely gone, also while it slides away. */
++    public static boolean isOpen() {
++        final DrawerView v = view;
++        return v != null && v.getVisibility() == View.VISIBLE;
++    }
++
++    /** Opens the panel. {@code from} is the screen that shows the button, it is used to open the other screens. */
++    public static void open(BaseFragment from) {
++        final LaunchActivity activity = LaunchActivity.instance;
++        if (activity == null || activity.drawerLayoutContainer == null) {
++            return;
++        }
++        try {
++            if (view == null || view.getParent() != activity.drawerLayoutContainer) {
++                view = new DrawerView(activity);
++                activity.drawerLayoutContainer.addView(view, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
++            }
++            view.show(from);
++        } catch (Throwable t) {
++            FileLog.e(t);
++        }
++    }
++
++    public static void close(boolean animated) {
++        final DrawerView v = view;
++        if (v != null) {
++            v.hide(animated);
++        }
++    }
++
++    /** The account number the "add account" row opens a login screen for, or -1 when no account can be added. */
++    static int freeAccount() {
++        int free = 0;
++        int available = -1;
++        for (int a = UserConfig.MAX_ACCOUNT_COUNT - 1; a >= 0; a--) {
++            if (!UserConfig.getInstance(a).isClientActivated()) {
++                free++;
++                if (available < 0) {
++                    available = a;
++                }
++            }
++        }
++        if (!UserConfig.canAddMoreAccounts()) {
++            free -= (UserConfig.MAX_ACCOUNT_COUNT - UserConfig.MAX_ACCOUNT_DEFAULT_COUNT);
++        }
++        return free > 0 ? available : -1;
++    }
++
++    private static final class DrawerView extends FrameLayout {
++
++        private final View scrim;
++        private final FrameLayout panel;
++        private final ScrollView scroll;
++        private final LinearLayout content;
++        private final int touchSlop;
++
++        private BaseFragment fragment;
++        private int panelWidth;
++        /** 0 = closed, 1 = open; follows the finger while the panel is dragged. */
++        private float progress;
++        /** Where the running animation goes: 1 open, 0 closed. */
++        float target;
++        private ValueAnimator animator;
++
++        private float downX;
++        private float downY;
++        private boolean dragging;
++        private float startProgress;
++        private VelocityTracker velocity;
++
++        DrawerView(Context context) {
++            super(context);
++            touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
++            setVisibility(GONE);
++
++            scrim = new View(context);
++            scrim.setBackgroundColor(0x73000000);
++            scrim.setAlpha(0f);
++            scrim.setOnClickListener(v -> hide(true));
++            addView(scrim, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
++
++            panel = new FrameLayout(context);
++            panel.setClickable(true);
++            scroll = new ScrollView(context);
++            scroll.setVerticalScrollBarEnabled(false);
++            scroll.setOverScrollMode(OVER_SCROLL_NEVER);
++            content = new LinearLayout(context);
++            content.setOrientation(LinearLayout.VERTICAL);
++            scroll.addView(content, new FrameLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
++            panel.addView(scroll, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
++            // the width is in pixels here and is recalculated on every measure pass
++            addView(panel, new FrameLayout.LayoutParams(AndroidUtilities.dp(320), LayoutHelper.MATCH_PARENT, Gravity.LEFT | Gravity.TOP));
++        }
++
++        @Override
++        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++            final int width = MeasureSpec.getSize(widthMeasureSpec);
++            panelWidth = Math.max(Math.min(AndroidUtilities.dp(320), width - AndroidUtilities.dp(56)), Math.min(width, AndroidUtilities.dp(200)));
++            final FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) panel.getLayoutParams();
++            lp.width = panelWidth;
++            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
++            apply();
++        }
++
++        private void apply() {
++            panel.setTranslationX(-panelWidth * (1f - progress));
++            scrim.setAlpha(progress);
++        }
++
++        void show(BaseFragment from) {
++            fragment = from;
++            rebuild();
++            setVisibility(VISIBLE);
++            bringToFront();
++            animateTo(1f);
++        }
++
++        void hide(boolean animated) {
++            if (getVisibility() != VISIBLE) {
++                return;
++            }
++            if (animated) {
++                animateTo(0f);
++            } else {
++                if (animator != null) {
++                    animator.cancel();
++                }
++                target = 0f;
++                progress = 0f;
++                apply();
++                setVisibility(GONE);
++            }
++        }
++
++        private void animateTo(float to) {
++            if (animator != null) {
++                animator.cancel();
++            }
++            target = to;
++            final float from = progress;
++            if (from == to) {
++                if (to == 0f) {
++                    setVisibility(GONE);
++                }
++                return;
++            }
++            animator = ValueAnimator.ofFloat(from, to);
++            animator.setDuration(Math.max(80, (long) (260 * Math.abs(to - from))));
++            animator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
++            animator.addUpdateListener(a -> {
++                progress = (float) a.getAnimatedValue();
++                apply();
++            });
++            animator.addListener(new AnimatorListenerAdapter() {
++                private boolean cancelled;
++
++                @Override
++                public void onAnimationCancel(Animator a) {
++                    cancelled = true;
++                }
++
++                @Override
++                public void onAnimationEnd(Animator a) {
++                    if (!cancelled && target == 0f) {
++                        setVisibility(GONE);
++                    }
++                }
++            });
++            animator.start();
++        }
++
++        // ---------------------------------------------------------------- dragging the panel closed
++
++        @Override
++        public boolean onInterceptTouchEvent(MotionEvent ev) {
++            if (getVisibility() != VISIBLE) {
++                return false;
++            }
++            switch (ev.getActionMasked()) {
++                case MotionEvent.ACTION_DOWN:
++                    downX = ev.getX();
++                    downY = ev.getY();
++                    dragging = false;
++                    if (velocity != null) {
++                        velocity.recycle();
++                    }
++                    velocity = VelocityTracker.obtain();
++                    velocity.addMovement(ev);
++                    break;
++                case MotionEvent.ACTION_MOVE:
++                    if (velocity != null) {
++                        velocity.addMovement(ev);
++                    }
++                    final float dx = ev.getX() - downX;
++                    final float dy = ev.getY() - downY;
++                    if (!dragging && dx < -touchSlop && Math.abs(dx) > Math.abs(dy)) {
++                        startDragging();
++                        return true;
++                    }
++                    break;
++                case MotionEvent.ACTION_UP:
++                case MotionEvent.ACTION_CANCEL:
++                    // a tap that was not turned into a drag: the tracker is not needed any more
++                    if (velocity != null) {
++                        velocity.recycle();
++                        velocity = null;
++                    }
++                    break;
++                default:
++                    break;
++            }
++            return false;
++        }
++
++        private void startDragging() {
++            dragging = true;
++            startProgress = progress;
++            if (animator != null) {
++                animator.cancel();
++            }
++            target = progress;
++            getParent().requestDisallowInterceptTouchEvent(true);
++        }
++
++        @Override
++        public boolean onTouchEvent(MotionEvent ev) {
++            if (getVisibility() != VISIBLE) {
++                return false;
++            }
++            if (velocity == null) {
++                velocity = VelocityTracker.obtain();
++            }
++            velocity.addMovement(ev);
++            switch (ev.getActionMasked()) {
++                case MotionEvent.ACTION_MOVE: {
++                    if (!dragging) {
++                        final float dx = ev.getX() - downX;
++                        final float dy = ev.getY() - downY;
++                        if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy)) {
++                            startDragging();
++                        }
++                    }
++                    if (dragging) {
++                        progress = Math.max(0f, Math.min(1f, startProgress + (ev.getX() - downX) / panelWidth));
++                        apply();
++                    }
++                    return true;
++                }
++                case MotionEvent.ACTION_UP:
++                case MotionEvent.ACTION_CANCEL: {
++                    if (dragging) {
++                        velocity.computeCurrentVelocity(1000);
++                        final float vx = velocity.getXVelocity();
++                        final boolean open;
++                        if (ev.getActionMasked() == MotionEvent.ACTION_CANCEL) {
++                            open = progress > 0.5f;
++                        } else if (vx < -AndroidUtilities.dp(400)) {
++                            open = false;
++                        } else if (vx > AndroidUtilities.dp(400)) {
++                            open = true;
++                        } else {
++                            open = progress > 0.5f;
++                        }
++                        dragging = false;
++                        animateTo(open ? 1f : 0f);
++                    }
++                    velocity.recycle();
++                    velocity = null;
++                    return true;
++                }
++                default:
++                    return true;
++            }
++        }
++
++        // ---------------------------------------------------------------- content
++
++        private void rebuild() {
++            final Context context = getContext();
++            content.removeAllViews();
++            panel.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
++
++            final int account = UserConfig.selectedAccount;
++            final UserConfig config = UserConfig.getInstance(account);
++            final TLRPC.User user = config.getCurrentUser();
++
++            content.addView(header(context, user));
++
++            // the other accounts
++            int accounts = 0;
++            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
++                if (UserConfig.getInstance(a).isClientActivated()) {
++                    accounts++;
++                }
++            }
++            if (accounts > 1) {
++                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
++                    if (a != account && UserConfig.getInstance(a).isClientActivated()) {
++                        content.addView(accountRow(context, a));
++                    }
++                }
++            }
++            final int free = freeAccount();
++            if (free >= 0) {
++                content.addView(row(context, R.drawable.msg_addbot, LocaleController.getString(R.string.AddAccount), () -> present(new LoginActivity(free))));
++            }
++            content.addView(divider(context));
++
++            content.addView(row(context, R.drawable.left_status_profile, LocaleController.getString(R.string.MyProfile), () -> {
++                final Bundle args = new Bundle();
++                args.putLong("user_id", UserConfig.getInstance(UserConfig.selectedAccount).getClientUserId());
++                args.putBoolean("my_profile", true);
++                present(new ProfileActivity(args));
++            }));
++            content.addView(divider(context));
++            content.addView(row(context, R.drawable.outline_groups_24, LocaleController.getString(R.string.NewGroup), () -> present(new GroupCreateActivity(new Bundle()))));
++            content.addView(row(context, R.drawable.msg_contacts, LocaleController.getString(R.string.Contacts), () -> present(new ContactsActivity(null))));
++            content.addView(row(context, R.drawable.msg_calls, LocaleController.getString(R.string.Calls), () -> present(new CallLogActivity())));
++            content.addView(row(context, R.drawable.outline_saved_24, LocaleController.getString(R.string.SavedMessages), () -> {
++                final Bundle args = new Bundle();
++                args.putLong("user_id", UserConfig.getInstance(UserConfig.selectedAccount).getClientUserId());
++                present(new ChatActivity(args));
++            }));
++            content.addView(row(context, R.drawable.msg_settings_old, LocaleController.getString(R.string.Settings), () -> present(new SettingsActivity())));
++            content.addView(row(context, R.drawable.msg_openprofile, AuroraText.t(AuroraText.T.ROW_TITLE), () -> present(new AuroraSettingsActivity())));
++            content.addView(divider(context));
++            content.addView(row(context, R.drawable.msg_share, LocaleController.getString(R.string.InviteFriends), () -> present(new InviteContactsActivity())));
++            content.addView(row(context, R.drawable.msg_help, LocaleController.getString(R.string.TelegramFeatures), () -> {
++                hide(false);
++                Browser.openUrl(getContext(), LocaleController.getString(R.string.TelegramFeaturesUrl));
++            }));
++
++            // room for the navigation bar
++            final View space = new View(context);
++            content.addView(space, new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, AndroidUtilities.navigationBarHeight + AndroidUtilities.dp(8)));
++        }
++
++        /** Closes the panel at once and opens the screen on top of the chat list. */
++        private void present(BaseFragment next) {
++            hide(false);
++            try {
++                if (fragment != null && fragment.getParentLayout() != null) {
++                    fragment.presentFragment(next);
++                    return;
++                }
++                final LaunchActivity activity = LaunchActivity.instance;
++                if (activity != null) {
++                    activity.getActionBarLayout().presentFragment(next);
++                }
++            } catch (Throwable t) {
++                FileLog.e(t);
++            }
++        }
++
++        private View header(Context context, TLRPC.User user) {
++            final LinearLayout header = new LinearLayout(context);
++            header.setOrientation(LinearLayout.VERTICAL);
++            header.setPadding(AndroidUtilities.dp(16), AndroidUtilities.statusBarHeight + AndroidUtilities.dp(18), AndroidUtilities.dp(16), AndroidUtilities.dp(14));
++            header.setBackgroundColor(Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText), 0.04f));
++
++            final BackupImageView avatar = new BackupImageView(context);
++            avatar.setRoundRadius(AndroidUtilities.dp(32));
++            if (user != null) {
++                avatar.setForUserOrChat(user, new AvatarDrawable(user));
++            }
++            header.addView(avatar, LayoutHelper.createLinear(64, 64, Gravity.LEFT));
++
++            final TextView name = text(context, 17, true, Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
++            name.setText(user != null ? UserObject.getUserName(user) : "");
++            final LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT);
++            nameParams.topMargin = AndroidUtilities.dp(12);
++            header.addView(name, nameParams);
++
++            final String phone = user != null && !TextUtils.isEmpty(user.phone)
++                    ? AuroraPrivacy.phone(PhoneFormat.getInstance().format("+" + user.phone), true) : "";
++            if (!phone.isEmpty()) {
++                final TextView phoneView = text(context, 14, false, Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2));
++                phoneView.setText(phone);
++                final LinearLayout.LayoutParams phoneParams = new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT);
++                phoneParams.topMargin = AndroidUtilities.dp(2);
++                header.addView(phoneView, phoneParams);
++            }
++            return header;
++        }
++
++        private View accountRow(Context context, int account) {
++            final TLRPC.User user = UserConfig.getInstance(account).getCurrentUser();
++            final LinearLayout row = rowContainer(context);
++            final BackupImageView avatar = new BackupImageView(context);
++            avatar.setRoundRadius(AndroidUtilities.dp(14));
++            if (user != null) {
++                avatar.setForUserOrChat(user, new AvatarDrawable(user));
++            }
++            final LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(AndroidUtilities.dp(28), AndroidUtilities.dp(28));
++            avatarParams.leftMargin = AndroidUtilities.dp(18);
++            row.addView(avatar, avatarParams);
++            final TextView name = text(context, 15, true, Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
++            name.setText(user != null ? UserObject.getUserName(user) : "");
++            final LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1f);
++            nameParams.leftMargin = AndroidUtilities.dp(30);
++            nameParams.rightMargin = AndroidUtilities.dp(16);
++            row.addView(name, nameParams);
++            row.setOnClickListener(v -> {
++                hide(false);
++                final LaunchActivity activity = LaunchActivity.instance;
++                if (activity != null) {
++                    activity.switchToAccount(account, true);
++                }
++            });
++            return row;
++        }
++
++        private View row(Context context, int icon, CharSequence title, Runnable action) {
++            final LinearLayout row = rowContainer(context);
++            final ImageView image = new ImageView(context);
++            image.setScaleType(ImageView.ScaleType.CENTER);
++            image.setImageResource(icon);
++            image.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon), PorterDuff.Mode.SRC_IN));
++            final LinearLayout.LayoutParams imageParams = new LinearLayout.LayoutParams(AndroidUtilities.dp(24), AndroidUtilities.dp(24));
++            imageParams.leftMargin = AndroidUtilities.dp(20);
++            row.addView(image, imageParams);
++            final TextView text = text(context, 15, true, Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
++            text.setText(title);
++            final LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1f);
++            textParams.leftMargin = AndroidUtilities.dp(32);
++            textParams.rightMargin = AndroidUtilities.dp(16);
++            row.addView(text, textParams);
++            row.setOnClickListener(v -> action.run());
++            return row;
++        }
++
++        private LinearLayout rowContainer(Context context) {
++            final LinearLayout row = new LinearLayout(context);
++            row.setOrientation(LinearLayout.HORIZONTAL);
++            row.setGravity(Gravity.CENTER_VERTICAL);
++            row.setBackground(Theme.createSelectorDrawable(Theme.getColor(Theme.key_listSelector), Theme.RIPPLE_MASK_ALL));
++            row.setLayoutParams(new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, AndroidUtilities.dp(48)));
++            return row;
++        }
++
++        private View divider(Context context) {
++            final View line = new View(context);
++            line.setBackgroundColor(Theme.getColor(Theme.key_divider));
++            final LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, 1);
++            params.topMargin = AndroidUtilities.dp(4);
++            params.bottomMargin = AndroidUtilities.dp(4);
++            line.setLayoutParams(params);
++            return line;
++        }
++
++        private TextView text(Context context, int size, boolean bold, int color) {
++            final TextView view = new TextView(context);
++            view.setTextSize(size);
++            view.setTextColor(color);
++            view.setSingleLine();
++            view.setEllipsize(TextUtils.TruncateAt.END);
++            if (bold) {
++                view.setTypeface(AndroidUtilities.bold());
++            }
++            return view;
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraEditStore.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraEditStore.java
+new file mode 100644
+index 000000000..7c97d60ef
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraEditStore.java
+@@ -0,0 +1,245 @@
++package org.telegram.ui.Aurora;
++
++import java.io.BufferedReader;
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.FileOutputStream;
++import java.io.InputStreamReader;
++import java.io.RandomAccessFile;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.concurrent.TimeUnit;
++
++/**
++ * The old texts of edited messages. For a message key (account, chat and message ids) it keeps a list of
++ * versions: the text and the moment that text was written. Everything is in memory and in a plain text file,
++ * one version per line: the key, a tab, the time in milliseconds, a tab, the text with backslash, new line,
++ * carriage return and tab escaped. Versions are only appended, so a crash can lose at most the last line.
++ * <p>
++ * The limits keep the file small: a few versions of one message, a cap for one text and a cap for all texts.
++ * No Android classes, so it can be tested on a plain JVM.
++ */
++final class AuroraEditStore {
++
++    static final class Version {
++        final long time;
++        final String text;
++
++        Version(long time, String text) {
++            this.time = time;
++            this.text = text;
++        }
++    }
++
++    private final File file;
++    private final int maxPerMessage;
++    private final int maxTextChars;
++    private final int maxTotalChars;
++    private final Object lock = new Object();
++    private final ExecutorService writer = Executors.newSingleThreadExecutor(runnable -> {
++        final Thread thread = new Thread(runnable, "aurora-edits");
++        thread.setDaemon(true);
++        return thread;
++    });
++    private HashMap<String, ArrayList<Version>> versions; // guarded by lock, loaded on first use
++    private int totalChars; // guarded by lock
++    private int totalVersions; // guarded by lock
++    private boolean needsNewline; // guarded by lock: the file does not end with a new line (a write was cut short)
++
++    AuroraEditStore(File file, int maxPerMessage, int maxTextChars, int maxTotalChars) {
++        this.file = file;
++        this.maxPerMessage = maxPerMessage;
++        this.maxTextChars = maxTextChars;
++        this.maxTotalChars = maxTotalChars;
++    }
++
++    static String escape(String text) {
++        final StringBuilder sb = new StringBuilder(text.length() + 8);
++        for (int i = 0; i < text.length(); i++) {
++            final char c = text.charAt(i);
++            switch (c) {
++                case '\\':
++                    sb.append("\\\\");
++                    break;
++                case '\n':
++                    sb.append("\\n");
++                    break;
++                case '\r':
++                    sb.append("\\r");
++                    break;
++                case '\t':
++                    sb.append("\\t");
++                    break;
++                default:
++                    sb.append(c);
++                    break;
++            }
++        }
++        return sb.toString();
++    }
++
++    static String unescape(String text) {
++        if (text.indexOf('\\') < 0) {
++            return text;
++        }
++        final StringBuilder sb = new StringBuilder(text.length());
++        for (int i = 0; i < text.length(); i++) {
++            final char c = text.charAt(i);
++            if (c != '\\' || i + 1 >= text.length()) {
++                sb.append(c);
++                continue;
++            }
++            final char next = text.charAt(++i);
++            switch (next) {
++                case 'n':
++                    sb.append('\n');
++                    break;
++                case 'r':
++                    sb.append('\r');
++                    break;
++                case 't':
++                    sb.append('\t');
++                    break;
++                case '\\':
++                    sb.append('\\');
++                    break;
++                default:
++                    sb.append(c).append(next);
++                    break;
++            }
++        }
++        return sb.toString();
++    }
++
++    /** Must be called with {@link #lock} held. */
++    private HashMap<String, ArrayList<Version>> loaded() {
++        if (versions == null) {
++            final HashMap<String, ArrayList<Version>> map = new HashMap<>();
++            versions = map;
++            try {
++                if (file.exists()) {
++                    try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
++                        String line;
++                        while ((line = reader.readLine()) != null) {
++                            final int first = line.indexOf('\t');
++                            final int second = first < 0 ? -1 : line.indexOf('\t', first + 1);
++                            if (second < 0) {
++                                continue;
++                            }
++                            final long time;
++                            try {
++                                time = Long.parseLong(line.substring(first + 1, second));
++                            } catch (NumberFormatException e) {
++                                continue;
++                            }
++                            insert(line.substring(0, first), time, unescape(line.substring(second + 1)));
++                        }
++                    }
++                    try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
++                        final long length = raf.length();
++                        if (length > 0) {
++                            raf.seek(length - 1);
++                            needsNewline = raf.read() != '\n';
++                        }
++                    }
++                }
++            } catch (Throwable ignore) {
++                // an unreadable file only means that old versions are not shown
++            }
++        }
++        return versions;
++    }
++
++    /** Puts a version into memory when the limits allow it. Must be called with {@link #lock} held. */
++    private boolean insert(String key, long time, String text) {
++        if (key.isEmpty() || text.isEmpty() || text.length() > maxTextChars || totalChars + text.length() > maxTotalChars) {
++            return false;
++        }
++        ArrayList<Version> list = versions.get(key);
++        if (list == null) {
++            list = new ArrayList<>(2);
++            versions.put(key, list);
++        } else if (list.size() >= maxPerMessage || list.get(list.size() - 1).text.equals(text)) {
++            return false;
++        }
++        list.add(new Version(time, text));
++        totalChars += text.length();
++        totalVersions++;
++        return true;
++    }
++
++    /**
++     * Adds the text a message had until {@code time} (milliseconds) was written.
++     *
++     * @return false when it was not stored: empty, too long, the same as the previous version or over a limit
++     */
++    boolean add(String key, long time, String text) {
++        if (key == null || text == null) {
++            return false;
++        }
++        final String line;
++        synchronized (lock) {
++            loaded();
++            if (key.indexOf('\t') >= 0 || key.indexOf('\n') >= 0 || key.indexOf('\r') >= 0 || !insert(key, time, text)) {
++                return false;
++            }
++            line = (needsNewline ? "\n" : "") + key + '\t' + time + '\t' + escape(text) + '\n';
++            needsNewline = false;
++        }
++        writer.execute(() -> {
++            try (FileOutputStream out = new FileOutputStream(file, true)) {
++                out.write(line.getBytes(StandardCharsets.UTF_8));
++            } catch (Throwable ignore) {
++                // the version stays in memory until the app is closed
++            }
++        });
++        return true;
++    }
++
++    /** The versions of one message, the oldest first. */
++    List<Version> versions(String key) {
++        synchronized (lock) {
++            final ArrayList<Version> list = loaded().get(key);
++            return list == null ? new ArrayList<>() : new ArrayList<>(list);
++        }
++    }
++
++    int count(String key) {
++        synchronized (lock) {
++            final ArrayList<Version> list = loaded().get(key);
++            return list == null ? 0 : list.size();
++        }
++    }
++
++    int total() {
++        synchronized (lock) {
++            loaded();
++            return totalVersions;
++        }
++    }
++
++    void clear() {
++        synchronized (lock) {
++            versions = new HashMap<>();
++            totalChars = 0;
++            totalVersions = 0;
++            needsNewline = false;
++        }
++        writer.execute(() -> {
++            try {
++                file.delete();
++            } catch (Throwable ignore) {
++            }
++        });
++    }
++
++    /** For tests: waits until every queued write has reached the file. */
++    void awaitWrites() throws Exception {
++        writer.submit(() -> {
++        }).get(10, TimeUnit.SECONDS);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraEdits.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraEdits.java
+new file mode 100644
+index 000000000..f6af040b0
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraEdits.java
+@@ -0,0 +1,221 @@
++package org.telegram.ui.Aurora;
++
++import android.content.Context;
++
++import org.telegram.SQLite.SQLiteCursor;
++import org.telegram.SQLite.SQLiteDatabase;
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.ApplicationLoader;
++import org.telegram.messenger.DialogObject;
++import org.telegram.messenger.LocaleController;
++import org.telegram.messenger.MessageObject;
++import org.telegram.messenger.MessagesController;
++import org.telegram.messenger.MessagesStorage;
++import org.telegram.messenger.R;
++import org.telegram.tgnet.NativeByteBuffer;
++import org.telegram.tgnet.TLRPC;
++import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.ActionBar.BaseFragment;
++import org.telegram.ui.Aurora.AuroraText.T;
++import org.telegram.ui.Components.BulletinFactory;
++
++import java.io.File;
++import java.text.SimpleDateFormat;
++import java.util.ArrayList;
++import java.util.Date;
++import java.util.List;
++import java.util.Locale;
++
++/**
++ * "Edit history": when the server says that a message was edited, the text the message had before is read
++ * from the app's own database (the edit has not been written there yet) and kept in a small file, so the
++ * long-press menu of an edited message can show the earlier versions.
++ * <p>
++ * Nothing is requested from the server and nothing is sent. Chats with bots are skipped, because bots edit
++ * their messages all the time.
++ */
++public final class AuroraEdits {
++
++    private static final String FILE_NAME = "aurora_edits.txt";
++    private static final int MAX_PER_MESSAGE = 30;
++    private static final int MAX_TEXT = 4096;
++    private static final int MAX_TOTAL_CHARS = 3_000_000;
++
++    private static volatile AuroraEditStore store;
++
++    private AuroraEdits() {
++    }
++
++    private static AuroraEditStore store() {
++        AuroraEditStore s = store;
++        if (s == null) {
++            synchronized (AuroraEdits.class) {
++                s = store;
++                if (s == null) {
++                    s = new AuroraEditStore(new File(ApplicationLoader.applicationContext.getFilesDir(), FILE_NAME),
++                            MAX_PER_MESSAGE, MAX_TEXT, MAX_TOTAL_CHARS);
++                    store = s;
++                }
++            }
++        }
++        return s;
++    }
++
++    static String key(int account, long dialogId, int messageId) {
++        return account + "_" + dialogId + "_" + messageId;
++    }
++
++    /**
++     * Called with the edited messages of one chat right before they are written to the database.
++     * Posts a task to the database queue that runs before the write and reads what the messages said until now.
++     */
++    public static void remember(MessagesStorage storage, int account, long dialogId, List<MessageObject> edited) {
++        if (storage == null || edited == null || edited.isEmpty() || !AuroraConfig.editHistory()) {
++            return;
++        }
++        try {
++            final MessagesController controller = MessagesController.getInstance(account);
++            final ArrayList<TLRPC.Message> messages = new ArrayList<>(edited.size());
++            for (int i = 0; i < edited.size(); i++) {
++                final MessageObject object = edited.get(i);
++                final TLRPC.Message message = object == null ? null : object.messageOwner;
++                if (message == null || message.id <= 0 || message.via_bot_id != 0 || sentByBot(controller, dialogId, message)) {
++                    continue;
++                }
++                messages.add(message);
++            }
++            if (!messages.isEmpty()) {
++                storage.getStorageQueue().postRunnable(() -> readOldTexts(storage, account, dialogId, messages));
++            }
++        } catch (Throwable ignore) {
++            // the edit itself must never fail because of the history
++        }
++    }
++
++    private static boolean sentByBot(MessagesController controller, long dialogId, TLRPC.Message message) {
++        final long senderId = message.from_id != null ? DialogObject.getPeerDialogId(message.from_id) : dialogId;
++        if (senderId <= 0) {
++            return false;
++        }
++        final TLRPC.User user = controller.getUser(senderId);
++        return user != null && user.bot;
++    }
++
++    /** Runs on the database queue. */
++    private static void readOldTexts(MessagesStorage storage, int account, long dialogId, List<TLRPC.Message> edited) {
++        final SQLiteDatabase database = storage.getDatabase();
++        if (database == null) {
++            return;
++        }
++        for (int i = 0; i < edited.size(); i++) {
++            final TLRPC.Message message = edited.get(i);
++            SQLiteCursor cursor = null;
++            try {
++                cursor = database.queryFinalized(String.format(Locale.US, "SELECT data FROM messages_v2 WHERE mid = %d AND uid = %d", message.id, dialogId));
++                if (cursor.next()) {
++                    final NativeByteBuffer data = cursor.byteBufferValue(0);
++                    if (data != null) {
++                        final TLRPC.Message old = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
++                        data.reuse();
++                        if (old != null) {
++                            record(account, dialogId, message, old);
++                        }
++                    }
++                }
++            } catch (Throwable ignore) {
++                // no history for this message, nothing else is affected
++            } finally {
++                if (cursor != null) {
++                    cursor.dispose();
++                }
++            }
++        }
++    }
++
++    private static void record(int account, long dialogId, TLRPC.Message edited, TLRPC.Message old) {
++        final String before = old.message;
++        final String after = edited.message == null ? "" : edited.message;
++        if (before == null || before.isEmpty() || before.equals(after)) {
++            return;
++        }
++        final String text = before.length() > MAX_TEXT ? before.substring(0, MAX_TEXT) : before;
++        final int since = old.edit_date > 0 ? old.edit_date : old.date;
++        store().add(key(account, dialogId, edited.id), since * 1000L, text);
++    }
++
++    /** How many earlier versions of the message are stored. */
++    public static int count(MessageObject message) {
++        if (message == null || message.messageOwner == null) {
++            return 0;
++        }
++        try {
++            return store().count(key(message.currentAccount, message.getDialogId(), message.getId()));
++        } catch (Throwable t) {
++            return 0;
++        }
++    }
++
++    public static String menuTitle(MessageObject message) {
++        return AuroraText.f(T.EDIT_MENU, count(message));
++    }
++
++    public static int total() {
++        try {
++            return store().total();
++        } catch (Throwable t) {
++            return 0;
++        }
++    }
++
++    public static void clear() {
++        try {
++            store().clear();
++        } catch (Throwable ignore) {
++        }
++    }
++
++    public static void show(BaseFragment fragment, MessageObject message) {
++        final Context context = fragment == null ? null : fragment.getParentActivity();
++        if (context == null || message == null || message.messageOwner == null) {
++            return;
++        }
++        final String text;
++        try {
++            text = describe(message);
++        } catch (Throwable e) {
++            BulletinFactory.of(fragment).createErrorBulletin(AuroraText.t(T.EDIT_FAILED)).show();
++            return;
++        }
++        final AlertDialog.Builder builder = new AlertDialog.Builder(context, fragment.getResourceProvider());
++        builder.setTitle(AuroraText.t(T.EDIT_TITLE));
++        builder.setMessage(text);
++        builder.setPositiveButton(AuroraText.t(T.DETAILS_COPY), (dialog, which) -> {
++            if (AndroidUtilities.addToClipboard(text)) {
++                BulletinFactory.of(fragment).createCopyBulletin(AuroraText.t(T.DETAILS_COPIED)).show();
++            }
++        });
++        builder.setNegativeButton(LocaleController.getString(R.string.Close), null);
++        fragment.showDialog(builder.create());
++    }
++
++    /** The old versions with the time each was written, then the text the message has now. */
++    private static String describe(MessageObject message) {
++        final TLRPC.Message m = message.messageOwner;
++        final List<AuroraEditStore.Version> versions = store().versions(key(message.currentAccount, message.getDialogId(), message.getId()));
++        final StringBuilder sb = new StringBuilder();
++        for (int i = 0; i < versions.size(); i++) {
++            final AuroraEditStore.Version version = versions.get(i);
++            sb.append(AuroraText.f(T.EDIT_VERSION, i + 1, time(version.time))).append('\n').append(version.text).append("\n\n");
++        }
++        sb.append(AuroraText.t(T.EDIT_NOW));
++        if (m.edit_date > 0) {
++            sb.append(" · ").append(time(m.edit_date * 1000L));
++        }
++        sb.append('\n').append(m.message == null ? "" : m.message);
++        return sb.toString();
++    }
++
++    private static String time(long millis) {
++        return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date(millis));
 +    }
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarkStore.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarkStore.java
@@ -2334,15 +3486,18 @@ index 000000000..b461ca62d
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
 new file mode 100644
-index 000000000..232889fb1
+index 000000000..3a7d29323
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,397 @@
 +package org.telegram.ui.Aurora;
 +
++import android.app.Activity;
 +import android.content.Context;
++import android.content.Intent;
 +import android.view.View;
 +
++import org.telegram.messenger.FileLog;
 +import org.telegram.ui.ActionBar.AlertDialog;
 +import org.telegram.ui.Aurora.AuroraText.T;
 +import org.telegram.ui.Components.BulletinFactory;
@@ -2356,8 +3511,8 @@ index 000000000..232889fb1
 +import java.util.ArrayList;
 +
 +/**
-+ * Settings → Aurora: chat translation with Gemini, convenience switches, look and privacy, ghost mode,
-+ * hiding ads, keeping deleted messages.
++ * Settings → Aurora: chat translation with Gemini, convenience switches, chat and files, look and privacy,
++ * ghost mode, hiding ads, keeping deleted messages and the history of edits.
 + * Every switch is off until the person turns it on; the risky ones ask to confirm the risk once,
 + * and translation asks for a Gemini key and for consent to send text to Google.
 + */
@@ -2377,6 +3532,14 @@ index 000000000..232889fb1
 +    private static final int ID_DETAILS = 12;
 +    private static final int ID_HIDE_STORIES = 13;
 +    private static final int ID_HIDE_PHONE = 14;
++    private static final int ID_MORE_ACCOUNTS = 15;
++    private static final int ID_HIDE_KEYBOARD = 16;
++    private static final int ID_JUMP_START = 17;
++    private static final int ID_FAST_DOWNLOADS = 18;
++    private static final int ID_STICKER_SIZE = 19;
++    private static final int ID_EDIT_HISTORY = 20;
++    private static final int ID_CLEAR_EDITS = 21;
++    private static final int ID_OLD_LOOK = 22;
 +
 +    @Override
 +    protected boolean useSimpleActionBar() {
@@ -2409,6 +3572,10 @@ index 000000000..232889fb1
 +
 +    @Override
 +    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_OLD_LOOK)));
++        items.add(UItem.asCheck(ID_OLD_LOOK, AuroraText.t(T.OLD_LOOK)).setChecked(AuroraConfig.oldLookChosen()));
++        items.add(UItem.asShadow(AuroraText.t(T.OLD_LOOK_INFO)));
++
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_TRANSLATE)));
 +        items.add(UItem.asCheck(ID_TRANSLATE, AuroraText.t(T.TRANSLATE_CHAT)).setChecked(AuroraTranslate.enabled()));
 +        items.add(UItem.asShadow(AuroraText.t(T.TRANSLATE_INFO)));
@@ -2417,7 +3584,15 @@ index 000000000..232889fb1
 +        items.add(UItem.asCheck(ID_CONFIRM_CALLS, AuroraText.t(T.CONFIRM_CALLS)).setChecked(AuroraConfig.confirmCalls()));
 +        items.add(UItem.asCheck(ID_CONFIRM_STICKERS, AuroraText.t(T.CONFIRM_STICKERS)).setChecked(AuroraConfig.confirmStickers()));
 +        items.add(UItem.asCheck(ID_DETAILS, AuroraText.t(T.MESSAGE_DETAILS)).setChecked(AuroraConfig.messageDetails()));
++        items.add(UItem.asCheck(ID_MORE_ACCOUNTS, AuroraText.t(T.MORE_ACCOUNTS)).setChecked(AuroraConfig.moreAccounts()));
 +        items.add(UItem.asShadow(AuroraText.t(T.EXTRAS_INFO)));
++
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_CHAT)));
++        items.add(UItem.asCheck(ID_HIDE_KEYBOARD, AuroraText.t(T.HIDE_KEYBOARD)).setChecked(AuroraConfig.hideKeyboardOnScroll()));
++        items.add(UItem.asCheck(ID_JUMP_START, AuroraText.t(T.JUMP_START)).setChecked(AuroraConfig.jumpToStart()));
++        items.add(UItem.asCheck(ID_FAST_DOWNLOADS, AuroraText.t(T.FAST_DOWNLOADS)).setChecked(AuroraConfig.fastDownloads()));
++        items.add(UItem.asButton(ID_STICKER_SIZE, AuroraText.t(T.STICKER_SIZE), stickerLabel(AuroraConfig.stickerPercent())));
++        items.add(UItem.asShadow(AuroraText.t(T.CHAT_INFO)));
 +
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_LOOK)));
 +        items.add(UItem.asCheck(ID_HIDE_STORIES, AuroraText.t(T.HIDE_STORIES)).setChecked(AuroraConfig.hideStoriesBar()));
@@ -2438,9 +3613,14 @@ index 000000000..232889fb1
 +
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_DELETED)));
 +        items.add(UItem.asCheck(ID_KEEP, AuroraText.t(T.KEEP_DELETED)).setChecked(AuroraConfig.keepDeleted()));
++        items.add(UItem.asCheck(ID_EDIT_HISTORY, AuroraText.t(T.EDIT_HISTORY)).setChecked(AuroraConfig.editHistory()));
 +        final int marks = AuroraDeleted.count();
 +        if (marks > 0) {
 +            items.add(UItem.asButton(ID_CLEAR, AuroraText.t(T.CLEAR_MARKS), String.valueOf(marks)));
++        }
++        final int edits = AuroraEdits.total();
++        if (edits > 0) {
++            items.add(UItem.asButton(ID_CLEAR_EDITS, AuroraText.t(T.CLEAR_EDITS), String.valueOf(edits)));
 +        }
 +        items.add(UItem.asShadow(AuroraText.t(T.KEEP_INFO)));
 +    }
@@ -2448,6 +3628,9 @@ index 000000000..232889fb1
 +    @Override
 +    protected void onClick(UItem item, View view, int position, float x, float y) {
 +        switch (item.id) {
++            case ID_OLD_LOOK:
++                toggleOldLook();
++                break;
 +            case ID_GHOST_ALL:
 +                toggleGhostAll();
 +                break;
@@ -2481,11 +3664,34 @@ index 000000000..232889fb1
 +            case ID_DETAILS:
 +                flip(AuroraConfig.MESSAGE_DETAILS);
 +                break;
++            case ID_MORE_ACCOUNTS:
++                flip(AuroraConfig.MORE_ACCOUNTS);
++                break;
 +            case ID_HIDE_STORIES:
 +                flip(AuroraConfig.HIDE_STORIES);
 +                break;
 +            case ID_HIDE_PHONE:
 +                flip(AuroraConfig.HIDE_PHONE);
++                break;
++            case ID_HIDE_KEYBOARD:
++                flip(AuroraConfig.HIDE_KEYBOARD);
++                break;
++            case ID_JUMP_START:
++                flip(AuroraConfig.JUMP_START);
++                break;
++            case ID_FAST_DOWNLOADS:
++                flip(AuroraConfig.FAST_DOWNLOADS);
++                break;
++            case ID_STICKER_SIZE:
++                chooseStickerSize();
++                break;
++            case ID_EDIT_HISTORY:
++                toggle(AuroraConfig.EDIT_HISTORY);
++                break;
++            case ID_CLEAR_EDITS:
++                AuroraEdits.clear();
++                listView.adapter.update(true);
++                BulletinFactory.of(this).createSuccessBulletin(AuroraText.t(T.EDITS_CLEARED)).show();
 +                break;
 +            case ID_CLEAR:
 +                AuroraDeleted.clear();
@@ -2522,13 +3728,86 @@ index 000000000..232889fb1
 +                return AuroraConfig.confirmStickers();
 +            case AuroraConfig.MESSAGE_DETAILS:
 +                return AuroraConfig.messageDetails();
++            case AuroraConfig.MORE_ACCOUNTS:
++                return AuroraConfig.moreAccounts();
 +            case AuroraConfig.HIDE_STORIES:
 +                return AuroraConfig.hideStoriesBar();
 +            case AuroraConfig.HIDE_PHONE:
 +                return AuroraConfig.hidePhone();
++            case AuroraConfig.HIDE_KEYBOARD:
++                return AuroraConfig.hideKeyboardOnScroll();
++            case AuroraConfig.JUMP_START:
++                return AuroraConfig.jumpToStart();
++            case AuroraConfig.FAST_DOWNLOADS:
++                return AuroraConfig.fastDownloads();
++            case AuroraConfig.EDIT_HISTORY:
++                return AuroraConfig.editHistory();
++            case AuroraConfig.OLD_LOOK:
++                return AuroraConfig.oldLookChosen();
 +            default:
 +                return false;
 +        }
++    }
++
++    /** The look is built when the app starts: the choice is saved at once and applied after a restart. */
++    private void toggleOldLook() {
++        AuroraConfig.setOldLook(!AuroraConfig.oldLookChosen());
++        listView.adapter.update(true);
++        final Context context = getParentActivity();
++        if (context == null) {
++            return;
++        }
++        final AlertDialog.Builder builder = new AlertDialog.Builder(context, getResourceProvider());
++        builder.setTitle(AuroraText.t(T.RESTART_TITLE));
++        builder.setMessage(AuroraText.t(T.RESTART_TEXT));
++        builder.setPositiveButton(AuroraText.t(T.RESTART_NOW), (dialog, which) -> restartApp());
++        builder.setNegativeButton(AuroraText.t(T.RESTART_LATER), null);
++        showDialog(builder.create());
++    }
++
++    /** The same way Telegram restarts itself after the tablet mode is switched: start the launcher activity and exit. */
++    private void restartApp() {
++        final Activity activity = getParentActivity();
++        try {
++            final Intent intent = activity != null ? activity.getPackageManager().getLaunchIntentForPackage(activity.getPackageName()) : null;
++            if (intent == null) {
++                BulletinFactory.of(this).createErrorBulletin(AuroraText.t(T.RESTART_FAILED)).show();
++                return;
++            }
++            activity.finishAffinity();
++            activity.startActivity(intent);
++            System.exit(0);
++        } catch (Throwable t) {
++            FileLog.e(t);
++            BulletinFactory.of(this).createErrorBulletin(AuroraText.t(T.RESTART_FAILED)).show();
++        }
++    }
++
++    /** "125%", and "100% · standard" for the size Telegram uses. */
++    private static String stickerLabel(int percent) {
++        return percent + "%" + (percent == AuroraConfig.STICKER_DEFAULT ? " · " + AuroraText.t(T.STICKER_STANDARD) : "");
++    }
++
++    private void chooseStickerSize() {
++        final Context context = getParentActivity();
++        if (context == null) {
++            return;
++        }
++        final int[] presets = AuroraConfig.STICKER_PRESETS;
++        final CharSequence[] labels = new CharSequence[presets.length];
++        for (int i = 0; i < presets.length; i++) {
++            labels[i] = stickerLabel(presets[i]);
++        }
++        final AlertDialog.Builder builder = new AlertDialog.Builder(context, getResourceProvider());
++        builder.setTitle(AuroraText.t(T.STICKER_SIZE));
++        builder.setItems(labels, (dialog, which) -> {
++            if (which >= 0 && which < presets.length) {
++                AuroraConfig.setStickerPercent(presets[which]);
++                listView.adapter.update(true);
++            }
++        });
++        builder.setNegativeButton(AuroraText.t(T.CANCEL), null);
++        showDialog(builder.create());
 +    }
 +
 +    private void toggle(String key) {
@@ -2610,10 +3889,10 @@ index 000000000..232889fb1
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
 new file mode 100644
-index 000000000..f5fb8210a
+index 000000000..09d0ceece
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,207 @@
 +package org.telegram.ui.Aurora;
 +
 +import org.telegram.messenger.LocaleController;
@@ -2648,14 +3927,26 @@ index 000000000..f5fb8210a
 +        ADS_INFO("Не завантажувати спонсорські повідомлення в каналах і ботах, у пошуку та у відео. Вмикається після повторного відкриття чату.",
 +                "Don't load sponsored messages in channels and bots, in search and in videos. Applies after the chat is opened again."),
 +
-+        HEADER_DELETED("Видалені повідомлення", "Deleted messages"),
++        HEADER_DELETED("Видалені й змінені повідомлення", "Deleted and edited messages"),
 +        KEEP_DELETED("Зберігати видалені", "Keep deleted messages"),
 +        KEEP_INFO("Якщо співрозмовник чи адміністратор видалить повідомлення, воно залишиться у вас, а біля часу з’явиться позначка 🗑 "
-+                + "(після повторного відкриття чату). Повідомлення, видалені до вмикання, повернути неможливо.",
++                + "(після повторного відкриття чату). Повідомлення, видалені до вмикання, повернути неможливо. "
++                + "«Історія змін» запам’ятовує старий текст повідомлень, які потім змінили (лише ті зміни, що надійшли після вмикання; "
++                + "чати з ботами пропускаються): у меню довгого натискання з’являється «Історія змін». Усе зберігається тільки на цьому пристрої.",
 +                "If the other person or an admin deletes a message, it stays on your side with a 🗑 mark next to the time "
-+                        + "(after the chat is opened again). Messages deleted before you turned this on can't be brought back."),
++                        + "(after the chat is opened again). Messages deleted before you turned this on can't be brought back. "
++                        + "\"Edit history\" remembers the old text of messages that are edited later (only edits that arrive after you turn it on; "
++                        + "chats with bots are skipped): \"Edit history\" appears in the long-press menu. Everything is kept only on this device."),
 +        CLEAR_MARKS("Скинути позначки 🗑", "Reset 🗑 marks"),
 +        MARKS_CLEARED("Позначки скинуто", "Marks reset"),
++        EDIT_HISTORY("Історія змін повідомлень", "Message edit history"),
++        CLEAR_EDITS("Стерти історію змін", "Erase edit history"),
++        EDITS_CLEARED("Історію змін стерто", "Edit history erased"),
++        EDIT_MENU("Історія змін (%d)", "Edit history (%d)"),
++        EDIT_TITLE("Історія змін", "Edit history"),
++        EDIT_VERSION("Версія %d · %s", "Version %d · %s"),
++        EDIT_NOW("Зараз", "Now"),
++        EDIT_FAILED("Не вдалося показати історію", "Couldn't show the history"),
 +
 +        RISK_TITLE("Увага", "Warning"),
 +        RISK_TEXT("Ця функція суперечить Умовам використання API Telegram. Telegram може відкликати ключ api_id, з яким зібрано цей застосунок, "
@@ -2689,10 +3980,45 @@ index 000000000..f5fb8210a
 +        CONFIRM_CALLS("Питати перед дзвінком", "Ask before calling"),
 +        CONFIRM_STICKERS("Питати перед стікером і GIF", "Ask before a sticker or GIF"),
 +        MESSAGE_DETAILS("«Деталі» в меню повідомлення", "\"Details\" in the message menu"),
++        MORE_ACCOUNTS("До 5 акаунтів без Premium", "Up to 5 accounts without Premium"),
 +        EXTRAS_INFO("Щоб випадковий дотик нічого не набрав і не надіслав: перед дзвінком, стікером чи GIF з’явиться запитання. "
-+                + "«Деталі» додає в меню довгого натискання на повідомлення ID, точний час, пересилання та редагування.",
++                + "«Деталі» додає в меню довгого натискання на повідомлення ID, точний час, пересилання та редагування. "
++                + "«До 5 акаунтів» дозволяє додати п’ятий акаунт у меню акаунтів (обмеження в 3 акаунти існує лише в застосунку).",
 +                "So that an accidental tap doesn't call or send anything: a question appears before a call, a sticker or a GIF. "
-+                        + "\"Details\" adds ids, exact time, forwarding and editing info to the long-press menu of a message."),
++                        + "\"Details\" adds ids, exact time, forwarding and editing info to the long-press menu of a message. "
++                        + "\"Up to 5 accounts\" lets you add a fifth account in the account menu (the limit of three exists only in the app)."),
++
++        HEADER_CHAT("Чат і файли", "Chat and files"),
++        HIDE_KEYBOARD("Ховати клавіатуру під час прокрутки", "Hide the keyboard while scrolling"),
++        JUMP_START("«На початок чату» в меню чату", "\"To the start of the chat\" in the chat menu"),
++        FAST_DOWNLOADS("Швидше завантаження файлів", "Faster file downloads"),
++        STICKER_SIZE("Розмір стікерів", "Sticker size"),
++        STICKER_STANDARD("стандартний", "standard"),
++        JUMP_START_MENU("На початок чату", "To the start of the chat"),
++        CHAT_INFO("Клавіатура ховається, щойно ви починаєте гортати чат. «На початок чату» стрибає до найпершого повідомлення "
++                + "(пункт з’явиться після повторного відкриття чату). Швидші файли: завантаження частинами по 512 КБ і до 8 запитів одразу — "
++                + "так працює Telegram зі своїм тестовим прапорцем; якщо сервер відмовить, застосунок сам повернеться до звичайного режиму. "
++                + "Розмір стікерів — від 50 до 150 відсотків (після зміни відкрийте чат знову).",
++                "The keyboard hides as soon as you start scrolling the chat. \"To the start of the chat\" jumps to the very first message "
++                        + "(the item appears after the chat is opened again). Faster files: downloads in parts of 512 KB with up to 8 requests at once — "
++                        + "this is how Telegram works with its own test flag; if the server refuses, the app goes back to the usual mode by itself. "
++                        + "Sticker size is 50 to 150 percent (open the chat again after changing it)."),
++
++        HEADER_OLD_LOOK("Вигляд застосунку", "App look"),
++        OLD_LOOK("Старий вигляд (меню збоку)", "Old look (side menu)"),
++        OLD_LOOK_INFO("Замість вкладок унизу — кнопка ☰ у списку чатів і меню, що висувається ліворуч: профіль, акаунти, нова група, контакти, "
++                + "дзвінки, збережені, налаштування. Тягніть меню вліво або торкніться темної частини, щоб закрити. "
++                + "Змінюється після перезапуску застосунку.",
++                "Instead of the tabs at the bottom: the ☰ button in the chat list and a menu that slides in from the left: profile, accounts, "
++                        + "new group, contacts, calls, saved messages, settings. Drag the menu to the left or tap the dark part to close it. "
++                        + "Applies after the app is restarted."),
++        RESTART_TITLE("Перезапустити застосунок?", "Restart the app?"),
++        RESTART_TEXT("Щоб змінити вигляд, застосунок треба перезапустити. Це займе кілька секунд.",
++                "The app has to restart to change the look. It takes a few seconds."),
++        RESTART_NOW("Перезапустити", "Restart"),
++        RESTART_LATER("Пізніше", "Later"),
++        RESTART_FAILED("Не вдалося перезапустити. Закрийте застосунок і відкрийте його знову.",
++                "Couldn't restart. Close the app and open it again."),
 +
 +        HEADER_LOOK("Вигляд і приватність", "Look and privacy"),
 +        HIDE_STORIES("Прибрати рядок історій", "Hide the stories row"),
@@ -3171,10 +4497,24 @@ index 291afe9ef..083b18dc0 100644
              setSelected(LauncherIconController.isEnabled(icon), false);
          }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
-index a96c7d9d9..670bfd70f 100644
+index a96c7d9d9..f5ef80fe8 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
-@@ -15631,6 +15631,14 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -9017,10 +9017,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+                     }
+                     float maxHeight;
+                     int maxWidth;
++                    final float auroraStickerFactor = org.telegram.ui.Aurora.AuroraConfig.stickerFactor();
+                     if (AndroidUtilities.isTablet()) {
+-                        maxHeight = maxWidth = (int) (AndroidUtilities.getMinTabletSide() * 0.4f);
++                        maxHeight = maxWidth = (int) (AndroidUtilities.getMinTabletSide() * 0.4f * auroraStickerFactor);
+                     } else {
+-                        maxHeight = maxWidth = (int) (Math.min(getParentWidth(), AndroidUtilities.displaySize.y) * 0.5f);
++                        maxHeight = maxWidth = (int) (Math.min(getParentWidth(), AndroidUtilities.displaySize.y) * 0.5f * auroraStickerFactor);
+                     }
+                     String filter;
+                     if (messageObject.isAnimatedEmoji() || messageObject.isDice()) {
+@@ -15631,6 +15632,14 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
       * before a cell lays it out (RichWidgetBlock#estimateSafeArea).
       */
      public static String timeString(MessageObject current, MessageObject message, boolean edited, int editDate) {
@@ -3203,7 +4543,7 @@ index 0ff4d685b..5f2c9d4a6 100644
                          Theme.chat_instantViewRectPaint.setColor(0x2bb0b5ba);
                          canvas.drawRoundRect(rect, AndroidUtilities.dp(6), AndroidUtilities.dp(6), Theme.chat_instantViewRectPaint);
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
-index 64cc01d7f..890572fc1 100644
+index 64cc01d7f..11c1d545c 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 @@ -321,6 +321,7 @@ import org.telegram.ui.Components.spoilers.SpoilerEffect;
@@ -3214,42 +4554,59 @@ index 64cc01d7f..890572fc1 100644
  import org.telegram.ui.Gifts.GiftSheet;
  import org.telegram.ui.Stars.StarReactionsOverlay;
  import org.telegram.ui.Stars.StarsController;
-@@ -1302,6 +1303,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -1302,6 +1303,8 @@ public class ChatActivity extends BaseFragment implements
      public final static int OPTION_SEND_MONEY = 117;
      public final static int OPTION_STOP_LIVE_LOCATION = 118;
      public final static int OPTION_GIFT_ONCHAIN_OFFER_DECLINE = 119;
 +    public final static int OPTION_AURORA_DETAILS = 9301;
++    public final static int OPTION_AURORA_HISTORY = 9302;
  
      private final static int[] allowedNotificationsDuringChatListAnimations = new int[]{
              NotificationCenter.messagesRead,
-@@ -1717,6 +1719,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -1717,6 +1720,8 @@ public class ChatActivity extends BaseFragment implements
      private final static int open_forum = 61;
  
      private final static int translate = 62;
 +    private final static int gemini_check = 7311;
++    private final static int aurora_jump_start = 7312;
      private final static int scheduled = 63;
      private final static int edit_quick_reply = 64;
  
-@@ -4089,6 +4092,8 @@ public class ChatActivity extends BaseFragment implements
+@@ -4089,6 +4094,10 @@ public class ChatActivity extends BaseFragment implements
                      if (!getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId(), true)) {
                          updateTopPanel(true);
                      }
 +                } else if (id == gemini_check) {
 +                    GeminiChatChecker.start(ChatActivity.this);
++                } else if (id == aurora_jump_start) {
++                    jumpToDate(1);
                  } else if (id == call || id == video_call) {
                      if (currentUser != null && getParentActivity() != null) {
                          VoIPHelper.startCall(currentUser, id == video_call, userInfo != null && userInfo.video_calls_available, getParentActivity(), getMessagesController().getUserFull(currentUser.id), getAccountInstance());
-@@ -4498,6 +4503,9 @@ public class ChatActivity extends BaseFragment implements
+@@ -4498,6 +4507,12 @@ public class ChatActivity extends BaseFragment implements
              }
              translateItem = headerItem.lazilyAddSubItem(translate, R.drawable.msg_translate, LocaleController.getString(R.string.TranslateMessage));
              updateTranslateItemVisibility();
 +            if (chatMode == 0 && currentEncryptedChat == null) {
 +                headerItem.lazilyAddSubItem(gemini_check, R.drawable.msg_ai, GeminiChatChecker.menuTitle());
 +            }
++            if (org.telegram.ui.Aurora.AuroraConfig.jumpToStart() && chatMode == 0 && currentEncryptedChat == null) {
++                headerItem.lazilyAddSubItem(aurora_jump_start, R.drawable.msg_go_up, org.telegram.ui.Aurora.AuroraText.t(org.telegram.ui.Aurora.AuroraText.T.JUMP_START_MENU));
++            }
              if (currentChat != null && !currentChat.creator && !ChatObject.hasAdminRights(currentChat)) {
                  headerItem.lazilyAddSubItem(report, R.drawable.msg_report, LocaleController.getString(R.string.ReportChat));
              }
-@@ -10094,7 +10102,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -6982,6 +6997,9 @@ public class ChatActivity extends BaseFragment implements
+                     if (searchOtherButton != null && searchOtherButton.getVisibility() == View.VISIBLE && isKeyboardVisible()) {
+                         AndroidUtilities.hideKeyboard(getParentActivity().getCurrentFocus());
+                     }
++                    if (newState == RecyclerView.SCROLL_STATE_DRAGGING && org.telegram.ui.Aurora.AuroraConfig.hideKeyboardOnScroll() && isKeyboardVisible()) {
++                        AndroidUtilities.hideKeyboard(contentView);
++                    }
+                     releaseNewsAnchor();
+                     if (newState == RecyclerView.SCROLL_STATE_SETTLING) {
+                         wasManualScroll = true;
+@@ -10094,7 +10112,7 @@ public class ChatActivity extends BaseFragment implements
          translateButton = new TranslateButton(getContext(), this, themeDelegate) {
              @Override
              protected void onButtonClick() {
@@ -3258,7 +4615,7 @@ index 64cc01d7f..890572fc1 100644
                      getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId());
                  } else {
                      MessagesController.getNotificationsSettings(currentAccount).edit().putInt("dialog_show_translate_count" + getDialogId(), 14).commit();
-@@ -30681,7 +30689,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -30681,7 +30699,7 @@ public class ChatActivity extends BaseFragment implements
  
          boolean showRestartTopic = !isInPreviewMode() && forumTopic != null && forumTopic.closed && !forumTopic.hidden && ChatObject.canManageTopic(currentAccount, currentChat, forumTopic);
          boolean showTranslate = (
@@ -3267,7 +4624,7 @@ index 64cc01d7f..890572fc1 100644
                  getMessagesController().getTranslateController().isDialogTranslatable(getDialogId()) && !getMessagesController().getTranslateController().isTranslateDialogHidden(getDialogId()) :
                  !getMessagesController().premiumFeaturesBlocked() && preferences.getInt("dialog_show_translate_count" + did, 5) <= 0
          ) || DEBUG_TOP_PANELS;
-@@ -35671,6 +35679,10 @@ public class ChatActivity extends BaseFragment implements
+@@ -35671,6 +35689,14 @@ public class ChatActivity extends BaseFragment implements
                  getMediaDataController().addRecentSticker(MediaDataController.TYPE_FAVE, selectedObject, selectedObject.getDocument(), (int) (System.currentTimeMillis() / 1000), true);
                  break;
              }
@@ -3275,10 +4632,14 @@ index 64cc01d7f..890572fc1 100644
 +                org.telegram.ui.Aurora.AuroraMessageDetails.show(this, selectedObject);
 +                break;
 +            }
++            case OPTION_AURORA_HISTORY: {
++                org.telegram.ui.Aurora.AuroraEdits.show(this, selectedObject);
++                break;
++            }
              case OPTION_COPY_LINK: {
                  TLRPC.TL_channels_exportMessageLink req = new TLRPC.TL_channels_exportMessageLink();
                  if (selectedObject == replyingMessageObject && isComments) {
-@@ -47464,6 +47476,11 @@ public class ChatActivity extends BaseFragment implements
+@@ -47464,6 +47490,16 @@ public class ChatActivity extends BaseFragment implements
                      options.add(OPTION_COPY_LINK);
                      icons.add(R.drawable.msg_link);
                  }
@@ -3286,6 +4647,11 @@ index 64cc01d7f..890572fc1 100644
 +                    items.add(org.telegram.ui.Aurora.AuroraText.t(org.telegram.ui.Aurora.AuroraText.T.DETAILS));
 +                    options.add(OPTION_AURORA_DETAILS);
 +                    icons.add(R.drawable.msg_info);
++                }
++                if (org.telegram.ui.Aurora.AuroraConfig.editHistory() && selectedObject != null && selectedObject.messageOwner != null && !selectedObject.isSponsored() && org.telegram.ui.Aurora.AuroraEdits.count(selectedObject) > 0) {
++                    items.add(org.telegram.ui.Aurora.AuroraEdits.menuTitle(selectedObject));
++                    options.add(OPTION_AURORA_HISTORY);
++                    icons.add(R.drawable.msg_recent);
 +                }
                  if (selectedObject != null && selectedObject.messageOwner != null && selectedObject.messageOwner.action == null && currentChat != null && currentChat.forum && !isTopic && selectedObject.messageOwner != null && selectedObject.messageOwner.reply_to != null && selectedObject.messageOwner.reply_to.forum_topic) {
                      items.add(LocaleController.getString(R.string.ViewInTopic));
@@ -3384,10 +4750,74 @@ index cb6f2e2a7..b606530f6 100644
  			AccountFrozenAlert.show(accountInstance == null ? UserConfig.selectedAccount : accountInstance.getCurrentAccount());
  			return;
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
-index c986ae7d6..cd3abb018 100644
+index c986ae7d6..ef5010577 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
-@@ -12675,9 +12675,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+@@ -357,6 +357,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+     private boolean wasDrawn;
+     public boolean hasMainTabs;
+ 
++    /** Aurora, the old look: the ☰ button of the chat list; null when the old look is off. */
++    private MenuDrawable auroraMenuDrawable;
++
++    /** The tabs at the bottom are there when this list is a page of the main tabs, unless the Aurora old look hides them. */
++    public boolean hasBottomTabs() {
++        return hasMainTabs && !org.telegram.ui.Aurora.AuroraConfig.oldLook();
++    }
++
+     public MessagesStorage.TopicKey getOpenedDialogId() {
+         return openedDialogId;
+     }
+@@ -1114,7 +1122,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+                     blurredView.draw(canvas);
+                 }
+             }
+-            if (!hasMainTabs && communityId == 0) {
++            if (!hasBottomTabs() && communityId == 0) {
+                 AndroidUtilities.drawNavigationBarProtection(canvas, this, getThemedColor(Theme.key_windowBackgroundWhite), navigationBarHeight);
+             }
+             wasDrawn = true;
+@@ -2885,8 +2893,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+         }
+ 
+         BirthdayController.getInstance(currentAccount).check();
+-        additionNavigationBarHeight = hasMainTabs ? dp(MAIN_TABS_HEIGHT_WITH_MARGINS) : 0;
+-        additionFloatingButtonOffset = hasMainTabs ? dp(DialogsActivity.MAIN_TABS_HEIGHT + DialogsActivity.MAIN_TABS_MARGIN) : 0;
++        additionNavigationBarHeight = hasBottomTabs() ? dp(MAIN_TABS_HEIGHT_WITH_MARGINS) : 0;
++        additionFloatingButtonOffset = hasBottomTabs() ? dp(DialogsActivity.MAIN_TABS_HEIGHT + DialogsActivity.MAIN_TABS_MARGIN) : 0;
+ 
+         return true;
+     }
+@@ -3424,6 +3432,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+         } else {
+             if (searchString != null || folderId != 0 || communityId != 0) {
+                 actionBar.setBackButtonDrawable(backDrawable = new BackDrawable(false));
++            } else if (hasMainTabs && org.telegram.ui.Aurora.AuroraConfig.oldLook()) {
++                // Aurora, the old look: the ☰ button opens the side menu
++                actionBar.setBackButtonDrawable(auroraMenuDrawable = new MenuDrawable());
++                actionBar.setBackButtonContentDescription(LocaleController.getString(R.string.AccDescrOpenMenu));
+             }
+             if (folderId != 0) {
+                 actionBar.setTitle(getString(R.string.ArchivedChats));
+@@ -3835,6 +3847,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+                         }
+                     } else if (onlySelect || folderId != 0 || communityId != 0) {
+                         finishFragment();
++                    } else if (auroraMenuDrawable != null) {
++                        org.telegram.ui.Aurora.AuroraDrawer.open(DialogsActivity.this);
+                     }
+                 } else if (id == 1) {
+                     if (getParentActivity() == null) {
+@@ -10178,7 +10192,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+         } else {
+             if (searchIsShowed) {
+                 createActionMode(ACTION_MODE_SEARCH_DIALOGS_TAG);
+-                if (actionBar.getBackButton() != null && actionBar.getBackButton().getDrawable() instanceof MenuDrawable) {
++                if (auroraMenuDrawable == null && actionBar.getBackButton() != null && actionBar.getBackButton().getDrawable() instanceof MenuDrawable) {
+                     actionBar.setBackButtonDrawable(new BackDrawable(false));
+                 }
+             } else {
+@@ -12675,9 +12689,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
          if (StoryRecorder.isVisible() || (getLastStoryViewer() != null && getLastStoryViewer().isFullyVisible())) {
              animated = false;
          }
@@ -3400,6 +4830,28 @@ index c986ae7d6..cd3abb018 100644
              newVisibility = false;
          } else if (isArchive()) {
              newVisibility = !getStoriesController().getHiddenList().isEmpty();
+@@ -14015,7 +14030,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+         final float factor1 = 1f - animatorSearchVisible.getFloatValue();
+         final float factor2 = 1f - getRightSlidingProgress();
+         final float factor3 = 1f - animatorDoneButtonVisible.getFloatValue();
+-        final float factor = Math.max(progressToActionMode, factor1 * factor2 * factor3);
++        float factor = Math.max(progressToActionMode, factor1 * factor2 * factor3);
++        if (auroraMenuDrawable != null && !searchIsShowed) {
++            // Aurora, the old look: while chats are selected the close button of the selection takes the place of the ☰ button
++            factor = factor1 * factor2 * factor3 * (1f - progressToActionMode);
++        }
+         FragmentFloatingButton.setAnimatedVisibility(actionBar.getBackButton(), factor);
+     }
+ 
+@@ -14120,7 +14139,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+             iBlur3PositionActionBar.set(0, -additionalList, fragmentView.getMeasuredWidth(), lerp(actionBarHeight, actionBarHeightSearch, animatorSearchVisible.getFloatValue()) + additionalList );
+ 
+             boolean hasBottomBlur = false;
+-            if (hasMainTabs) {
++            if (hasBottomTabs()) {
+                 iBlur3PositionMainTabs.set(0, mainTabTop, fragmentView.getMeasuredWidth(), mainTabBottom);
+                 iBlur3PositionMainTabs.inset(0, LiteMode.isEnabled(LiteMode.FLAG_LIQUID_GLASS) ? 0 : -dp(48));
+ 
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiChatChecker.java b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiChatChecker.java
 new file mode 100644
 index 000000000..1006189d1
@@ -5923,6 +7375,22 @@ index c1f80c149..10295b41f 100644
                              showDialog(new PremiumFeatureBottomSheet(LanguageSelectActivity.this, PremiumPreviewFragment.PREMIUM_FEATURE_TRANSLATIONS, false));
                              return;
                          }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+index 52638cf0e..209a5b2ab 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -8622,6 +8622,11 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+             if (invoked) finish();
+             return false;
+         }
++        if (org.telegram.ui.Aurora.AuroraDrawer.isOpen()) {
++            // Aurora, the old look: the side menu is closed first
++            if (invoked) org.telegram.ui.Aurora.AuroraDrawer.close(true);
++            return false;
++        }
+         if (bottomSheetTabsOverlay != null && bottomSheetTabsOverlay.isOpen) {
+             if (invoked) bottomSheetTabsOverlay.onBackPressed();
+             return false;
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LauncherIconController.java b/TMessagesProj/src/main/java/org/telegram/ui/LauncherIconController.java
 index 49bf82153..82370e3f1 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/LauncherIconController.java
@@ -5985,6 +7453,97 @@ index 49bf82153..82370e3f1 100644
          }
      }
  }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LogoutActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LogoutActivity.java
+index 89793ffdb..5e554ec1b 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LogoutActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LogoutActivity.java
+@@ -142,12 +142,12 @@ public class LogoutActivity extends BaseFragment {
+                         }
+                     }
+                 }
+-                if (!UserConfig.hasPremiumOnAccounts()) {
++                if (!UserConfig.canAddMoreAccounts()) {
+                     freeAccounts -= (UserConfig.MAX_ACCOUNT_COUNT - UserConfig.MAX_ACCOUNT_DEFAULT_COUNT);
+                 }
+                 if (freeAccounts > 0 && availableAccount != null) {
+                     presentFragment(new LoginActivity(availableAccount));
+-                } else if (!UserConfig.hasPremiumOnAccounts()) {
++                } else if (!UserConfig.canAddMoreAccounts()) {
+                     LimitReachedBottomSheet limitReachedBottomSheet = new LimitReachedBottomSheet(this, getContext(), TYPE_ACCOUNTS, currentAccount, null);
+                     showDialog(limitReachedBottomSheet);
+                 }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/MainTabsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/MainTabsActivity.java
+index ff1bbd63b..545ca6d31 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/MainTabsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/MainTabsActivity.java
+@@ -173,6 +173,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+         Bulletin.Delegate delegate = new Bulletin.Delegate() {
+             @Override
+             public int getBottomOffset(int tag) {
++                if (org.telegram.ui.Aurora.AuroraConfig.oldLook()) {
++                    return navigationBarHeight;
++                }
+                 return navigationBarHeight + dp(DialogsActivity.MAIN_TABS_HEIGHT + DialogsActivity.MAIN_TABS_MARGIN);
+             }
+         };
+@@ -452,6 +455,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+         tabsViewWrapper.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+         tabsViewWrapper.setClipToPadding(false);
+         contentView.addView(tabsViewWrapper, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
++        if (org.telegram.ui.Aurora.AuroraConfig.oldLook()) {
++            // Aurora, the old look: no tabs at the bottom, the side menu opens from the button of the chat list
++            tabsViewWrapper.setVisibility(View.GONE);
++            fadeView.setVisibility(View.GONE);
++        }
+ 
+         updateLayoutWrapper = new UpdateLayoutWrapper(context);
+         contentView.addView(updateLayoutWrapper, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
+@@ -709,12 +717,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+                         }
+                     }
+                 }
+-                if (!UserConfig.hasPremiumOnAccounts()) {
++                if (!UserConfig.canAddMoreAccounts()) {
+                     freeAccounts -= (UserConfig.MAX_ACCOUNT_COUNT - UserConfig.MAX_ACCOUNT_DEFAULT_COUNT);
+                 }
+                 if (freeAccounts > 0 && availableAccount != null) {
+                     presentFragment(new LoginActivity(availableAccount));
+-                } else if (!UserConfig.hasPremiumOnAccounts()) {
++                } else if (!UserConfig.canAddMoreAccounts()) {
+                     showDialog(new LimitReachedBottomSheet(this, getContext(), TYPE_ACCOUNTS, currentAccount, null));
+                 }
+             });
+@@ -985,6 +993,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+     }
+ 
+     private boolean canScrollInternal(MotionEvent ev, boolean forward) {
++        if (org.telegram.ui.Aurora.AuroraConfig.oldLook()) {
++            // Aurora, the old look: only the chat list, the other places are in the side menu
++            return false;
++        }
+         final BaseFragment fragment = getCurrentVisibleFragment();
+         if (fragment instanceof TabFragmentDelegate) {
+             final TabFragmentDelegate delegate = (TabFragmentDelegate) fragment;
+@@ -1233,6 +1245,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+         if (viewPager == null || fadeView == null) {
+             return;
+         }
++        if (org.telegram.ui.Aurora.AuroraConfig.oldLook()) {
++            fadeView.setVisibility(View.GONE);
++            return;
++        }
+ 
+         final float animatedPosition = viewPager.getPositionAnimated();
+         final float isProfile = 1f - MathUtils.clamp(Math.abs(POSITION_PROFILE - animatedPosition), 0, 1);
+@@ -1326,7 +1342,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+     private boolean accountSwitchHintShown;
+ 
+     private void showAccountChangeHint() {
+-        if (accountSwitchHintShown) return;
++        if (accountSwitchHintShown || org.telegram.ui.Aurora.AuroraConfig.oldLook()) return;
+ 
+         if (accountSwitchHint == null && HintsController.Hint.AccountSwitchHint.show()) {
+             AndroidUtilities.runOnUIThread(() -> {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/NewsAds.java b/TMessagesProj/src/main/java/org/telegram/ui/NewsAds.java
 index f18842b66..bba59e05c 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/NewsAds.java
@@ -6155,8 +7714,23 @@ index 3e0b6b5ba..fbfb04ed4 100644
              NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.storiesReadUpdated);
              return true;
          }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/TopicsFragment.java b/TMessagesProj/src/main/java/org/telegram/ui/TopicsFragment.java
+index 2ab398798..5704b252f 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/TopicsFragment.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/TopicsFragment.java
+@@ -402,8 +402,8 @@ public class TopicsFragment extends BaseFragment implements NotificationCenter.N
+ 
+     @Override
+     public View createView(Context context) {
+-        additionNavigationBarHeight = parentDialogsActivity != null && parentDialogsActivity.hasMainTabs ? dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS) : 0;
+-        additionFloatingButtonOffset = parentDialogsActivity != null && parentDialogsActivity.hasMainTabs ? dp(DialogsActivity.MAIN_TABS_HEIGHT + DialogsActivity.MAIN_TABS_MARGIN) : 0;
++        additionNavigationBarHeight = parentDialogsActivity != null && parentDialogsActivity.hasBottomTabs() ? dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS) : 0;
++        additionFloatingButtonOffset = parentDialogsActivity != null && parentDialogsActivity.hasBottomTabs() ? dp(DialogsActivity.MAIN_TABS_HEIGHT + DialogsActivity.MAIN_TABS_MARGIN) : 0;
+ 
+         fragmentView = contentView = new SizeNotifierFrameLayout(context) {
+             {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/UserInfoActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/UserInfoActivity.java
-index 3985d89ad..29c1ba6d0 100644
+index 3985d89ad..d3e114daa 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/UserInfoActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/UserInfoActivity.java
 @@ -357,7 +357,7 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
@@ -6168,6 +7742,30 @@ index 3985d89ad..29c1ba6d0 100644
          }
          usernameRow = items.size();
          if (UserObject.getPublicUsername(user) != null) {
+@@ -431,7 +431,7 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
+             for (int i = 0; i < accountNumbers.size(); ++i) {
+                 items.add(SettingsActivity.AccountCell.Factory.of(i, accountNumbers.get(i)));
+             }
+-            if (!UserConfig.hasPremiumOnAccounts()) {
++            if (!UserConfig.canAddMoreAccounts()) {
+                 final int moreAccounts = Math.max(0, UserConfig.getMaxAccountCount() - UserConfig.getActivatedAccountsCount());
+                 items.add(UItem.asShadow(
+                     TextUtils.concat(
+@@ -481,12 +481,12 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
+                     }
+                 }
+             }
+-            if (!UserConfig.hasPremiumOnAccounts()) {
++            if (!UserConfig.canAddMoreAccounts()) {
+                 freeAccounts -= (UserConfig.MAX_ACCOUNT_COUNT - UserConfig.MAX_ACCOUNT_DEFAULT_COUNT);
+             }
+             if (freeAccounts > 0 && availableAccount != null) {
+                 presentFragment(new LoginActivity(availableAccount));
+-            } else if (!UserConfig.hasPremiumOnAccounts()) {
++            } else if (!UserConfig.canAddMoreAccounts()) {
+                 showDialog(new LimitReachedBottomSheet(this, getContext(), TYPE_ACCOUNTS, currentAccount, null));
+             }
+         } else if (item.instanceOf(SettingsActivity.AccountCell.Factory.class)) {
 diff --git a/TMessagesProj/src/main/res/drawable/aurora_graphite_background.xml b/TMessagesProj/src/main/res/drawable/aurora_graphite_background.xml
 new file mode 100644
 index 000000000..2555ed354
