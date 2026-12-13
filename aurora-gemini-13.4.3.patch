@@ -1540,10 +1540,19 @@ index d3f942b01..0630f0af7 100644
              return;
          }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
-index 9a7922587..46f01ff9f 100644
+index 9a7922587..d4ec06963 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
-@@ -1367,9 +1367,9 @@ public class Theme {
+@@ -103,6 +103,8 @@ import org.telegram.tgnet.SerializedData;
+ import org.telegram.tgnet.TLRPC;
+ import org.telegram.tgnet.tl.TL_account;
+ import org.telegram.tgnet.tl.TL_keyboard;
++import org.telegram.ui.Aurora.AuroraAmoled;
++import org.telegram.ui.Aurora.AuroraConfig;
+ import org.telegram.ui.Cells.BaseCell;
+ import org.telegram.ui.ChatActivity;
+ import org.telegram.ui.Components.AudioVisualizerDrawable;
+@@ -1367,9 +1369,9 @@ public class Theme {
              if (isDark != UNKNOWN) {
                  return isDark == DARK;
              }
@@ -1555,7 +1564,7 @@ index 9a7922587..46f01ff9f 100644
                  isDark = LIGHT;
              }
              if (isDark == UNKNOWN) {
-@@ -3811,6 +3811,56 @@ public class Theme {
+@@ -3811,6 +3813,56 @@ public class Theme {
          themes.add(themeInfo);
          themesDict.put("Night", themeInfo);
  
@@ -1612,7 +1621,7 @@ index 9a7922587..46f01ff9f 100644
          String themesString = themeConfig.getString("themes2", null);
  
          int remoteVersion = themeConfig.getInt("remote_version", 0);
-@@ -3859,6 +3909,12 @@ public class Theme {
+@@ -3859,6 +3911,12 @@ public class Theme {
          ThemeInfo applyingTheme = null;
          SharedPreferences preferences = MessagesController.getGlobalMainSettings();
          try {
@@ -1625,7 +1634,7 @@ index 9a7922587..46f01ff9f 100644
              final ThemeInfo themeDarkBlue = themesDict.get("Dark Blue");
  
              String theme = preferences.getString("theme", null);
-@@ -6167,9 +6223,15 @@ public class Theme {
+@@ -6167,9 +6225,15 @@ public class Theme {
          editor.commit();
  
          if (full) {
@@ -1642,7 +1651,21 @@ index 9a7922587..46f01ff9f 100644
                      case 0:
                          key = "Blue";
                          break;
-@@ -9795,6 +9857,9 @@ public class Theme {
+@@ -8770,6 +8834,13 @@ public class Theme {
+     }
+ 
+     public static int getColor(int key, boolean[] isDefault, boolean ignoreAnimation) {
++        if (AuroraConfig.amoled() && currentTheme != null && currentTheme.isDark()) {
++            // Aurora: true black for the big surfaces of dark themes (see AuroraAmoled)
++            final int amoledColor = AuroraAmoled.color(key);
++            if (amoledColor != 0) {
++                return amoledColor;
++            }
++        }
+         if (SharedConfig.compactMode) {
+             // compact mode swaps some message colors for its own keys, see getCompactColor
+             final Integer compactColor = getCompactColor(key, null);
+@@ -9795,6 +9866,9 @@ public class Theme {
              if ((accent.parentTheme.getKey().equals("Night") || accent.parentTheme.getKey().equals("Dark Blue")) && accent.id == 0) {
                  return true;
              }
@@ -1665,12 +1688,58 @@ index 46ea8f004..0de2be713 100644
                  sponsoredQuery = null;
              } else {
                  final TLRPC.TL_contacts_getSponsoredPeers req = new TLRPC.TL_contacts_getSponsoredPeers();
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraAmoled.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraAmoled.java
+new file mode 100644
+index 000000000..431127da1
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraAmoled.java
+@@ -0,0 +1,40 @@
++package org.telegram.ui.Aurora;
++
++import org.telegram.ui.ActionBar.Theme;
++
++/**
++ * True black for dark themes. The dark themes of Telegram use very dark grey for the lists, the top bar and the message
++ * panel; on an AMOLED screen black pixels are switched off, which saves battery and looks deeper.
++ * <p>
++ * Only the big surfaces are changed (list and screen backgrounds, the top bar, the message and emoji panels). Dialogs,
++ * menus, message bubbles, text and icons keep the colours of the theme, so everything stays readable and the edges of
++ * popups stay visible. {@link Theme#getColor(int, boolean[], boolean)} asks {@link #color(int)} first, but only when
++ * {@link AuroraConfig#amoled()} is on and the theme in use is a dark one.
++ */
++public final class AuroraAmoled {
++
++    private static final int BLACK = 0xff000000;
++    /** Headers of the sections in lists ("A", "B", ... in the contacts): a hair lighter than the rows, as in the theme. */
++    private static final int SECTION = 0xff050505;
++
++    private AuroraAmoled() {
++    }
++
++    /**
++     * The colour that replaces the colour of the dark theme for this key, or 0 when the key keeps the colour
++     * of the theme (0 is never a replacement: every replacement is opaque).
++     */
++    public static int color(int key) {
++        if (key == Theme.key_windowBackgroundWhite
++                || key == Theme.key_windowBackgroundGray
++                || key == Theme.key_actionBarDefault
++                || key == Theme.key_chat_messagePanelBackground
++                || key == Theme.key_chat_emojiPanelBackground) {
++            return BLACK;
++        }
++        if (key == Theme.key_graySection) {
++            return SECTION;
++        }
++        return 0;
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
 new file mode 100644
-index 000000000..5209b4d12
+index 000000000..7b19cd9e8
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,293 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.content.Context;
@@ -1706,6 +1775,8 @@ index 000000000..5209b4d12
 +    public static final String FAST_DOWNLOADS = "fast_downloads";
 +    public static final String EDIT_HISTORY = "edit_history";
 +    public static final String OLD_LOOK = "old_look";
++    public static final String AMOLED = "amoled_black";
++    public static final String FANCY_TEXT = "fancy_text";
 +
 +    private static final String STICKER_PERCENT = "sticker_percent";
 +
@@ -1722,6 +1793,9 @@ index 000000000..5209b4d12
 +
 +    /** -1 until it is read for the first time, then 0 or 1 until the process ends; see {@link #oldLook()}. */
 +    private static volatile int oldLookApplied = -1;
++
++    /** The same for {@link #amoled()}. */
++    private static volatile int amoledApplied = -1;
 +
 +    private AuroraConfig() {
 +    }
@@ -1869,10 +1943,47 @@ index 000000000..5209b4d12
 +
 +    /** Written at once (not in the background): the app is usually restarted right after this. */
 +    public static void setOldLook(boolean value) {
++        setNow(OLD_LOOK, value);
++    }
++
++    /** Written at once, for the switches that are applied after a restart (see {@link #oldLook()}, {@link #amoled()}). */
++    public static void setNow(String key, boolean value) {
 +        try {
-+            prefs().edit().putBoolean(OLD_LOOK, value).commit();
++            prefs().edit().putBoolean(key, value).commit();
 +        } catch (Throwable ignore) {
 +        }
++    }
++
++    /**
++     * True black instead of dark grey for the backgrounds of dark themes (it saves battery and looks deeper on an AMOLED
++     * screen). Called for every colour the interface asks for, so it is a plain memory read; like {@link #oldLook()} it
++     * is read once per process (the caches of the interface are built with the colours of that moment), and what the
++     * person chose in the settings is {@link #amoledChosen()}, applied after a restart.
++     */
++    public static boolean amoled() {
++        int value = amoledApplied;
++        if (value < 0) {
++            if (ApplicationLoader.applicationContext == null) {
++                return false;
++            }
++            try {
++                value = prefs().getBoolean(AMOLED, false) ? 1 : 0;
++            } catch (Throwable ignore) {
++                return false;
++            }
++            amoledApplied = value;
++        }
++        return value == 1;
++    }
++
++    /** The state of the switch in the settings (applied only after a restart, see {@link #amoled()}). */
++    public static boolean amoledChosen() {
++        return get(AMOLED);
++    }
++
++    /** Add "Text styles" (script, fraktur, circled, small caps, upside down ...) to the menu of the selected text in the message field. */
++    public static boolean fancyText() {
++        return get(FANCY_TEXT);
 +    }
 +
 +    /** Keeps a stored value inside the range the settings offer, so a damaged value never makes stickers invisible. */
@@ -3126,6 +3237,575 @@ index 000000000..f6af040b0
 +        return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date(millis));
 +    }
 +}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFancy.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFancy.java
+new file mode 100644
+index 000000000..bf7f7f9b3
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFancy.java
+@@ -0,0 +1,118 @@
++package org.telegram.ui.Aurora;
++
++import android.content.Context;
++import android.text.Editable;
++import android.view.Menu;
++
++import org.telegram.messenger.FileLog;
++import org.telegram.messenger.R;
++import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.ActionBar.Theme;
++import org.telegram.ui.Aurora.AuroraText.T;
++import org.telegram.ui.Components.EditTextCaption;
++import org.telegram.ui.PhotoViewer;
++
++import java.util.ArrayList;
++
++/**
++ * "Styles" in the menu of the selected text in the message field (next to Bold, Italic, Link ...): the person picks
++ * a style from a list that shows the selected text in every style, and the selected text is replaced with it.
++ * The writing itself is in {@link AuroraFancyText}.
++ */
++public final class AuroraFancy {
++
++    /** The id of the menu item; far from the ids of the resources (0x7f...) and of Android (0x0102...). */
++    public static final int MENU_ID = 0x41555231;
++
++    private static final int MENU_ORDER = 1000;
++    private static final int PREVIEW_LENGTH = 22;
++
++    private AuroraFancy() {
++    }
++
++    /**
++     * Adds "Styles" to the menu of the selected text of the message field (the floating menu and the "format" list).
++     * Nothing is added when the switch is off or when the photo viewer is open: a list opened from there would
++     * appear behind the viewer.
++     */
++    public static void addToMenu(Menu menu) {
++        if (menu == null || !AuroraConfig.fancyText()) {
++            return;
++        }
++        try {
++            if (PhotoViewer.hasInstance() && PhotoViewer.getInstance().isVisible()) {
++                return;
++            }
++            if (menu.findItem(MENU_ID) != null) {
++                return; // the same menu is prepared again when the selection changes: it already has the item
++            }
++            menu.add(R.id.menu_groupbolditalic, MENU_ID, MENU_ORDER, AuroraText.t(T.FANCY_MENU));
++        } catch (Throwable t) {
++            FileLog.e(t);
++        }
++    }
++
++    /** The person tapped "Styles": show the list and write the selected text of the field in the style they pick. */
++    public static void pick(final EditTextCaption field, Theme.ResourcesProvider resourcesProvider) {
++        try {
++            final Editable text = field.getText();
++            if (text == null) {
++                return;
++            }
++            // the menu closes right after this call and takes the selection with it, so it is read now
++            final int a = field.getSelectionStart();
++            final int b = field.getSelectionEnd();
++            final int from = Math.max(0, Math.min(a, b));
++            final int to = Math.min(text.length(), Math.max(a, b));
++            if (to <= from) {
++                return;
++            }
++            final String selected = text.subSequence(from, to).toString();
++
++            final ArrayList<String> results = new ArrayList<>();
++            final ArrayList<CharSequence> labels = new ArrayList<>();
++            if (AuroraFancyText.isStyled(selected)) {
++                results.add(AuroraFancyText.plain(selected));
++                labels.add(AuroraText.t(T.FANCY_PLAIN));
++            }
++            for (int i = 0; i < AuroraFancyText.count(); i++) {
++                final String styled = AuroraFancyText.apply(i, selected);
++                if (!styled.equals(selected)) {
++                    results.add(styled);
++                    labels.add(AuroraFancyText.preview(styled, PREVIEW_LENGTH));
++                }
++            }
++
++            final Context context = field.getContext();
++            final AlertDialog.Builder builder = new AlertDialog.Builder(context, resourcesProvider);
++            builder.setTitle(AuroraText.t(T.FANCY_TITLE));
++            if (results.isEmpty()) {
++                builder.setMessage(AuroraText.t(T.FANCY_EMPTY));
++            } else {
++                builder.setItems(labels.toArray(new CharSequence[0]), (dialog, which) -> {
++                    if (which >= 0 && which < results.size()) {
++                        replace(field, from, to, selected, results.get(which));
++                    }
++                });
++            }
++            builder.setNegativeButton(AuroraText.t(T.CANCEL), null);
++            builder.show();
++        } catch (Throwable t) {
++            FileLog.e(t);
++        }
++    }
++
++    /** Writes the new text in place of the selected one and keeps it selected, so another style can be tried at once. */
++    private static void replace(EditTextCaption field, int from, int to, String expected, String replacement) {
++        try {
++            final Editable text = field.getText();
++            if (text == null || to > text.length() || !text.subSequence(from, to).toString().equals(expected)) {
++                return; // the text changed while the list was open: do not touch what the person wrote since
++            }
++            text.replace(from, to, replacement);
++            field.setSelection(from, Math.min(text.length(), from + replacement.length()));
++        } catch (Throwable t) {
++            FileLog.e(t);
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFancyText.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFancyText.java
+new file mode 100644
+index 000000000..540c73bf6
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFancyText.java
+@@ -0,0 +1,439 @@
++package org.telegram.ui.Aurora;
++
++import java.util.ArrayList;
++import java.util.HashMap;
++
++/**
++ * "Fancy" ways to write a text with ordinary Unicode characters: script, fraktur, circled, small caps, upside down,
++ * crossed out and so on. They are letters and not formatting, so everyone sees them, in every chat and every app.
++ * <p>
++ * Only Latin letters and digits have such alphabets. Other scripts (Cyrillic, ...), punctuation, spaces and emoji pass
++ * through unchanged; the combining styles (crossed out, underlined) work for every alphabet.
++ * <p>
++ * Pure functions on strings, no Android classes, nothing is stored. None of them throws, whatever the text is.
++ */
++public final class AuroraFancyText {
++
++    private static final String LOWER = "abcdefghijklmnopqrstuvwxyz";
++    private static final String UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
++    private static final String DIGITS = "0123456789";
++
++    private static final int MARK_UNDERLINE = 0x0332;
++    private static final int MARK_DOUBLE_UNDERLINE = 0x0333;
++    private static final int MARK_STRIKE = 0x0336;
++
++    /** One way to write a text. */
++    private abstract static class Style {
++
++        final String name;
++
++        Style(String name) {
++            this.name = name;
++        }
++
++        /** The text in this style; the text is plain (see {@link #plain}) when this is called. */
++        abstract String apply(String text);
++
++        /** The styled character for a plain one, the same character when this style has none. */
++        int map(int c) {
++            return c;
++        }
++
++        /** The plain characters that are tried to build the way back, or null when this style cannot be undone letter by letter. */
++        String seeds() {
++            return null;
++        }
++    }
++
++    /** Letters and digits written with the characters of another block of Unicode, one character for one. */
++    private static final class Alphabet extends Style {
++
++        private final int upper;
++        private final int lower;
++        private final int digit;
++        private final int[] special;
++
++        /**
++         * @param upper   the first code point of the styled "A", or -1: then "A" uses the glyphs of the small letters
++         * @param lower   the first code point of the styled "a", or -1: then "a" uses the glyphs of the capital letters
++         * @param digit   the first code point of the styled "0", or -1: digits stay as they are
++         * @param special pairs (plain character, styled code point): holes of the blocks and digits that do not follow the pattern
++         */
++        Alphabet(String name, int upper, int lower, int digit, int... special) {
++            super(name);
++            this.upper = upper;
++            this.lower = lower;
++            this.digit = digit;
++            this.special = special;
++        }
++
++        @Override
++        int map(int c) {
++            for (int i = 0; i + 1 < special.length; i += 2) {
++                if (special[i] == c) {
++                    return special[i + 1];
++                }
++            }
++            if (c >= 'A' && c <= 'Z') {
++                if (upper >= 0) {
++                    return upper + (c - 'A');
++                }
++                return lower >= 0 ? lower + (c - 'A') : c;
++            }
++            if (c >= 'a' && c <= 'z') {
++                if (lower >= 0) {
++                    return lower + (c - 'a');
++                }
++                return upper >= 0 ? upper + (c - 'a') : c;
++            }
++            if (c >= '0' && c <= '9') {
++                return digit >= 0 ? digit + (c - '0') : c;
++            }
++            return c;
++        }
++
++        @Override
++        String seeds() {
++            final StringBuilder seeds = new StringBuilder();
++            if (lower >= 0) {
++                seeds.append(LOWER);
++            }
++            if (upper >= 0) {
++                seeds.append(UPPER);
++            }
++            return seeds.append(DIGITS).toString();
++        }
++
++        @Override
++        String apply(String text) {
++            final StringBuilder out = new StringBuilder(text.length() * 2);
++            int i = 0;
++            while (i < text.length()) {
++                final int cp = text.codePointAt(i);
++                out.appendCodePoint(map(cp));
++                i += Character.charCount(cp);
++            }
++            return out.toString();
++        }
++    }
++
++    /** Small capitals: both "a" and "A" are written as the small capital. */
++    private static final class SmallCaps extends Style {
++
++        // x has no small capital in Unicode and stays as it is
++        private static final String GLYPHS = "\u1D00\u0299\u1D04\u1D05\u1D07\uA730\u0262\u029C\u026A\u1D0A\u1D0B\u029F\u1D0D"
++                + "\u0274\u1D0F\u1D18\u01EB\u0280\uA731\u1D1B\u1D1C\u1D20\u1D21x\u028F\u1D22";
++
++        SmallCaps(String name) {
++            super(name);
++        }
++
++        @Override
++        int map(int c) {
++            if (c >= 'a' && c <= 'z') {
++                return GLYPHS.charAt(c - 'a');
++            }
++            if (c >= 'A' && c <= 'Z') {
++                return GLYPHS.charAt(c - 'A');
++            }
++            return c;
++        }
++
++        @Override
++        String seeds() {
++            return LOWER;
++        }
++
++        @Override
++        String apply(String text) {
++            final StringBuilder out = new StringBuilder(text.length());
++            int i = 0;
++            while (i < text.length()) {
++                final int cp = text.codePointAt(i);
++                out.appendCodePoint(map(cp));
++                i += Character.charCount(cp);
++            }
++            return out.toString();
++        }
++    }
++
++    /** A combining mark after every letter and digit: crossed out, underlined. Works for every alphabet. */
++    private static final class Marks extends Style {
++
++        private final int mark;
++
++        Marks(String name, int mark) {
++            super(name);
++            this.mark = mark;
++        }
++
++        @Override
++        String apply(String text) {
++            final StringBuilder out = new StringBuilder(text.length() * 2);
++            int i = 0;
++            while (i < text.length()) {
++                final int cp = text.codePointAt(i);
++                out.appendCodePoint(cp);
++                if (Character.isLetterOrDigit(cp)) {
++                    out.appendCodePoint(mark);
++                }
++                i += Character.charCount(cp);
++            }
++            return out.toString();
++        }
++    }
++
++    /**
++     * Upside down: every letter is turned and the order of the characters is reversed, as if the text was rotated by
++     * 180 degrees. Turning works both ways (a turned letter becomes the plain one again), so turning a text twice gives
++     * the text back: this is also how upside down text is undone.
++     */
++    private static final class Flip extends Style {
++
++        // pairs: the plain character, then the turned one
++        private static final String PAIRS =
++                "a\u0250" + "bq" + "c\u0254" + "dp" + "e\u01DD" + "f\u025F" + "g\u0183" + "h\u0265" + "i\u1D09" + "j\u027E"
++                        + "k\u029E" + "ll" + "m\u026F" + "nu" + "oo" + "pd" + "qb" + "r\u0279" + "ss" + "t\u0287" + "un"
++                        + "v\u028C" + "w\u028D" + "xx" + "y\u028E" + "zz"
++                        + "A\u2200" + "B\u15FA" + "C\u0186" + "D\u15E1" + "E\u018E" + "F\u2132" + "G\u2141" + "HH" + "II"
++                        + "J\u017F" + "K\u22CA" + "L\u02E5" + "MW" + "NN" + "OO" + "P\u0500" + "Q\u038C" + "R\u1D1A" + "SS"
++                        + "T\u22A5" + "U\u2229" + "V\u039B" + "WM" + "XX" + "Y\u2144" + "ZZ"
++                        + "00" + "1\u0196" + "2\u1105" + "3\u0190" + "4\u3123" + "5\u03DB" + "69" + "7\u3125" + "88" + "96"
++                        + ".\u02D9" + ",'" + "',"+ "?\u00BF" + "!\u00A1" + "()" + ")(" + "[]" + "][" + "{}" + "}{" + "<>" + "><";
++
++        private static final HashMap<Integer, Integer> TURNED = new HashMap<>();
++
++        static {
++            for (int i = 0; i + 1 < PAIRS.length(); i += 2) {
++                TURNED.put((int) PAIRS.charAt(i), (int) PAIRS.charAt(i + 1));
++            }
++            // and the way back: a turned letter becomes the plain one (the explicit pairs, like n and u, stay as they are)
++            for (int i = 0; i + 1 < PAIRS.length(); i += 2) {
++                final Integer turned = (int) PAIRS.charAt(i + 1);
++                if (!TURNED.containsKey(turned)) {
++                    TURNED.put(turned, (int) PAIRS.charAt(i));
++                }
++            }
++        }
++
++        /** An emoji made of several characters (keycap, joined or with a presentation selector) is never turned inside. */
++        private static boolean isEmojiSequence(String cluster) {
++            return cluster.indexOf(0xFE0F) >= 0 || cluster.indexOf(0xFE0E) >= 0 || cluster.indexOf(0x20E3) >= 0 || cluster.indexOf(0x200D) >= 0;
++        }
++
++        Flip(String name) {
++            super(name);
++        }
++
++        /** The turned character for the first character of a cluster, or null when the cluster is not turned. */
++        private static Integer turnedFirst(String cluster) {
++            return isEmojiSequence(cluster) ? null : TURNED.get(cluster.codePointAt(0));
++        }
++
++        @Override
++        String apply(String text) {
++            final ArrayList<String> clusters = clusters(text);
++            // a text with nothing to turn (Cyrillic, emoji, symmetric words) is left alone: it would only be written backwards
++            boolean anyTurned = false;
++            for (String cluster : clusters) {
++                final Integer turned = turnedFirst(cluster);
++                if (turned != null && turned != cluster.codePointAt(0)) {
++                    anyTurned = true;
++                    break;
++                }
++            }
++            if (!anyTurned) {
++                return text;
++            }
++            final StringBuilder out = new StringBuilder(text.length());
++            for (int i = clusters.size() - 1; i >= 0; i--) {
++                final String cluster = clusters.get(i);
++                final int first = cluster.codePointAt(0);
++                final Integer turned = turnedFirst(cluster);
++                if (turned == null) {
++                    out.append(cluster);
++                } else {
++                    out.appendCodePoint(turned);
++                    out.append(cluster, Character.charCount(first), cluster.length());
++                }
++            }
++            return out.toString();
++        }
++    }
++
++    // The order is the order in the list the person sees.
++    private static final Style[] STYLES = {
++            new Alphabet("bold", 0x1D400, 0x1D41A, 0x1D7CE),
++            new Alphabet("italic", 0x1D434, 0x1D44E, -1, 'h', 0x210E),
++            new Alphabet("bold italic", 0x1D468, 0x1D482, -1),
++            new Alphabet("script", 0x1D49C, 0x1D4B6, -1,
++                    'B', 0x212C, 'E', 0x2130, 'F', 0x2131, 'H', 0x210B, 'I', 0x2110, 'L', 0x2112, 'M', 0x2133, 'R', 0x211B,
++                    'e', 0x212F, 'g', 0x210A, 'o', 0x2134),
++            new Alphabet("bold script", 0x1D4D0, 0x1D4EA, -1),
++            new Alphabet("fraktur", 0x1D504, 0x1D51E, -1, 'C', 0x212D, 'H', 0x210C, 'I', 0x2111, 'R', 0x211C, 'Z', 0x2128),
++            new Alphabet("bold fraktur", 0x1D56C, 0x1D586, -1),
++            new Alphabet("double-struck", 0x1D538, 0x1D552, 0x1D7D8,
++                    'C', 0x2102, 'H', 0x210D, 'N', 0x2115, 'P', 0x2119, 'Q', 0x211A, 'R', 0x211D, 'Z', 0x2124),
++            new Alphabet("sans", 0x1D5A0, 0x1D5BA, 0x1D7E2),
++            new Alphabet("sans bold", 0x1D5D4, 0x1D5EE, 0x1D7EC),
++            new Alphabet("sans italic", 0x1D608, 0x1D622, -1),
++            new Alphabet("sans bold italic", 0x1D63C, 0x1D656, -1),
++            new Alphabet("monospace", 0x1D670, 0x1D68A, 0x1D7F6),
++            new Alphabet("circled", 0x24B6, 0x24D0, -1,
++                    '0', 0x24EA, '1', 0x2460, '2', 0x2461, '3', 0x2462, '4', 0x2463, '5', 0x2464, '6', 0x2465, '7', 0x2466,
++                    '8', 0x2467, '9', 0x2468),
++            new Alphabet("negative circled", 0x1F150, -1, -1,
++                    '0', 0x24FF, '1', 0x2776, '2', 0x2777, '3', 0x2778, '4', 0x2779, '5', 0x277A, '6', 0x277B, '7', 0x277C,
++                    '8', 0x277D, '9', 0x277E),
++            new Alphabet("squared", 0x1F130, -1, -1),
++            new Alphabet("negative squared", 0x1F170, -1, -1),
++            new Alphabet("parenthesized", -1, 0x249C, -1,
++                    '1', 0x2474, '2', 0x2475, '3', 0x2476, '4', 0x2477, '5', 0x2478, '6', 0x2479, '7', 0x247A, '8', 0x247B,
++                    '9', 0x247C),
++            new Alphabet("fullwidth", 0xFF21, 0xFF41, 0xFF10),
++            new SmallCaps("small caps"),
++            new Flip("upside down"),
++            new Marks("crossed out", MARK_STRIKE),
++            new Marks("underlined", MARK_UNDERLINE),
++            new Marks("double underlined", MARK_DOUBLE_UNDERLINE),
++    };
++
++    /** Styled character -> the plain character it was made from. */
++    private static final HashMap<Integer, Integer> UNSTYLE = new HashMap<>();
++
++    static {
++        for (Style style : STYLES) {
++            final String seeds = style.seeds();
++            if (seeds == null) {
++                continue;
++            }
++            for (int i = 0; i < seeds.length(); i++) {
++                final int plain = seeds.charAt(i);
++                final int styled = style.map(plain);
++                if (styled != plain && !UNSTYLE.containsKey(styled)) {
++                    UNSTYLE.put(styled, plain);
++                }
++            }
++        }
++    }
++
++    private AuroraFancyText() {
++    }
++
++    /** How many styles there are; the styles are numbered from 0. */
++    public static int count() {
++        return STYLES.length;
++    }
++
++    /** The English name of a style, for logs and tests (the person sees a preview of the text instead). */
++    public static String name(int style) {
++        return STYLES[style].name;
++    }
++
++    /**
++     * The text written in the style. Text that is already in another style is made plain first, so styles do not pile
++     * up. Characters the style has no alphabet for (Cyrillic, punctuation, emoji, spaces) stay as they are.
++     */
++    public static String apply(int style, String text) {
++        if (text == null || text.isEmpty()) {
++            return text == null ? "" : text;
++        }
++        return STYLES[style].apply(plain(text));
++    }
++
++    private static boolean isStyleMark(int cp) {
++        return cp == MARK_UNDERLINE || cp == MARK_DOUBLE_UNDERLINE || cp == MARK_STRIKE;
++    }
++
++    /**
++     * Takes the styles off: the styled letters and digits become Latin again and the crossed out / underlined marks go.
++     * Upside down text is not touched (it is undone by turning it once more, see the upside down style).
++     */
++    public static String plain(String text) {
++        if (text == null || text.isEmpty()) {
++            return text == null ? "" : text;
++        }
++        StringBuilder out = null;
++        int i = 0;
++        while (i < text.length()) {
++            final int cp = text.codePointAt(i);
++            final int length = Character.charCount(cp);
++            final Integer base = UNSTYLE.get(cp);
++            if (base != null || isStyleMark(cp)) {
++                if (out == null) {
++                    out = new StringBuilder(text.length());
++                    out.append(text, 0, i);
++                }
++                if (base != null) {
++                    out.appendCodePoint(base);
++                }
++            } else if (out != null) {
++                out.appendCodePoint(cp);
++            }
++            i += length;
++        }
++        return out == null ? text : out.toString();
++    }
++
++    /** True when {@link #plain} would change the text, that is, it has styled letters or marks. */
++    public static boolean isStyled(String text) {
++        return !plain(text).equals(text);
++    }
++
++    /** The start of a text for a row of a list: one line, not more than {@code max} characters, "..." when it was cut. */
++    public static String preview(String text, int max) {
++        if (text == null) {
++            return "";
++        }
++        final String line = text.replace('\n', ' ');
++        if (max < 1 || line.codePointCount(0, line.length()) <= max) {
++            return line;
++        }
++        return line.substring(0, line.offsetByCodePoints(0, max)) + "\u2026";
++    }
++
++    private static boolean isRegionalIndicator(int cp) {
++        return cp >= 0x1F1E6 && cp <= 0x1F1FF;
++    }
++
++    /** Characters that stay with the character before them: marks, variation selectors, skin tones, tags. */
++    private static boolean isAttached(int cp) {
++        if (cp == 0xFE0E || cp == 0xFE0F || (cp >= 0x1F3FB && cp <= 0x1F3FF) || (cp >= 0xE0020 && cp <= 0xE007F)) {
++            return true;
++        }
++        final int type = Character.getType(cp);
++        return type == Character.NON_SPACING_MARK || type == Character.ENCLOSING_MARK || type == Character.COMBINING_SPACING_MARK;
++    }
++
++    /**
++     * Splits the text into characters as a person sees them (a letter with its marks, an emoji with its skin tone and
++     * joiners, a flag), so that reversing the text never tears an emoji apart.
++     */
++    static ArrayList<String> clusters(String text) {
++        final ArrayList<String> clusters = new ArrayList<>();
++        final int n = text.length();
++        int i = 0;
++        while (i < n) {
++            final int start = i;
++            final int first = text.codePointAt(i);
++            i += Character.charCount(first);
++            if (isRegionalIndicator(first) && i < n && isRegionalIndicator(text.codePointAt(i))) {
++                i += Character.charCount(text.codePointAt(i));
++            }
++            while (i < n) {
++                final int next = text.codePointAt(i);
++                if (isAttached(next)) {
++                    i += Character.charCount(next);
++                } else if (next == 0x200D && i + 1 < n) {
++                    // zero width joiner: the character after it belongs to the same cluster
++                    i += 1;
++                    i += Character.charCount(text.codePointAt(i));
++                } else {
++                    break;
++                }
++            }
++            clusters.add(text.substring(start, i));
++        }
++        return clusters;
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarkStore.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarkStore.java
 new file mode 100644
 index 000000000..883124002
@@ -3486,10 +4166,10 @@ index 000000000..b461ca62d
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
 new file mode 100644
-index 000000000..3a7d29323
+index 000000000..b376db3dc
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
-@@ -0,0 +1,397 @@
+@@ -0,0 +1,411 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.app.Activity;
@@ -3540,6 +4220,8 @@ index 000000000..3a7d29323
 +    private static final int ID_EDIT_HISTORY = 20;
 +    private static final int ID_CLEAR_EDITS = 21;
 +    private static final int ID_OLD_LOOK = 22;
++    private static final int ID_AMOLED = 23;
++    private static final int ID_FANCY_TEXT = 24;
 +
 +    @Override
 +    protected boolean useSimpleActionBar() {
@@ -3574,7 +4256,8 @@ index 000000000..3a7d29323
 +    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_OLD_LOOK)));
 +        items.add(UItem.asCheck(ID_OLD_LOOK, AuroraText.t(T.OLD_LOOK)).setChecked(AuroraConfig.oldLookChosen()));
-+        items.add(UItem.asShadow(AuroraText.t(T.OLD_LOOK_INFO)));
++        items.add(UItem.asCheck(ID_AMOLED, AuroraText.t(T.AMOLED)).setChecked(AuroraConfig.amoledChosen()));
++        items.add(UItem.asShadow(AuroraText.t(T.OLD_LOOK_INFO) + "\n\n" + AuroraText.t(T.AMOLED_INFO)));
 +
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_TRANSLATE)));
 +        items.add(UItem.asCheck(ID_TRANSLATE, AuroraText.t(T.TRANSLATE_CHAT)).setChecked(AuroraTranslate.enabled()));
@@ -3590,6 +4273,7 @@ index 000000000..3a7d29323
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_CHAT)));
 +        items.add(UItem.asCheck(ID_HIDE_KEYBOARD, AuroraText.t(T.HIDE_KEYBOARD)).setChecked(AuroraConfig.hideKeyboardOnScroll()));
 +        items.add(UItem.asCheck(ID_JUMP_START, AuroraText.t(T.JUMP_START)).setChecked(AuroraConfig.jumpToStart()));
++        items.add(UItem.asCheck(ID_FANCY_TEXT, AuroraText.t(T.FANCY_TEXT)).setChecked(AuroraConfig.fancyText()));
 +        items.add(UItem.asCheck(ID_FAST_DOWNLOADS, AuroraText.t(T.FAST_DOWNLOADS)).setChecked(AuroraConfig.fastDownloads()));
 +        items.add(UItem.asButton(ID_STICKER_SIZE, AuroraText.t(T.STICKER_SIZE), stickerLabel(AuroraConfig.stickerPercent())));
 +        items.add(UItem.asShadow(AuroraText.t(T.CHAT_INFO)));
@@ -3629,7 +4313,13 @@ index 000000000..3a7d29323
 +    protected void onClick(UItem item, View view, int position, float x, float y) {
 +        switch (item.id) {
 +            case ID_OLD_LOOK:
-+                toggleOldLook();
++                toggleOnRestart(AuroraConfig.OLD_LOOK);
++                break;
++            case ID_AMOLED:
++                toggleOnRestart(AuroraConfig.AMOLED);
++                break;
++            case ID_FANCY_TEXT:
++                flip(AuroraConfig.FANCY_TEXT);
 +                break;
 +            case ID_GHOST_ALL:
 +                toggleGhostAll();
@@ -3744,14 +4434,18 @@ index 000000000..3a7d29323
 +                return AuroraConfig.editHistory();
 +            case AuroraConfig.OLD_LOOK:
 +                return AuroraConfig.oldLookChosen();
++            case AuroraConfig.AMOLED:
++                return AuroraConfig.amoledChosen();
++            case AuroraConfig.FANCY_TEXT:
++                return AuroraConfig.fancyText();
 +            default:
 +                return false;
 +        }
 +    }
 +
 +    /** The look is built when the app starts: the choice is saved at once and applied after a restart. */
-+    private void toggleOldLook() {
-+        AuroraConfig.setOldLook(!AuroraConfig.oldLookChosen());
++    private void toggleOnRestart(String key) {
++        AuroraConfig.setNow(key, !isOn(key));
 +        listView.adapter.update(true);
 +        final Context context = getParentActivity();
 +        if (context == null) {
@@ -3889,10 +4583,10 @@ index 000000000..3a7d29323
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
 new file mode 100644
-index 000000000..09d0ceece
+index 000000000..60f638906
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,226 @@
 +package org.telegram.ui.Aurora;
 +
 +import org.telegram.messenger.LocaleController;
@@ -3992,17 +4686,29 @@ index 000000000..09d0ceece
 +        HIDE_KEYBOARD("Ховати клавіатуру під час прокрутки", "Hide the keyboard while scrolling"),
 +        JUMP_START("«На початок чату» в меню чату", "\"To the start of the chat\" in the chat menu"),
 +        FAST_DOWNLOADS("Швидше завантаження файлів", "Faster file downloads"),
++        FANCY_TEXT("Стилі тексту в меню виділення", "Text styles in the selection menu"),
++        FANCY_MENU("Стилі", "Styles"),
++        FANCY_TITLE("Стиль тексту", "Text style"),
++        FANCY_PLAIN("Звичайний текст", "Plain text"),
++        FANCY_EMPTY("У виділеному тексті немає літер чи цифр, до яких можна застосувати стиль.",
++                "There are no letters or digits in the selected text that a style can be applied to."),
 +        STICKER_SIZE("Розмір стікерів", "Sticker size"),
 +        STICKER_STANDARD("стандартний", "standard"),
 +        JUMP_START_MENU("На початок чату", "To the start of the chat"),
 +        CHAT_INFO("Клавіатура ховається, щойно ви починаєте гортати чат. «На початок чату» стрибає до найпершого повідомлення "
 +                + "(пункт з’явиться після повторного відкриття чату). Швидші файли: завантаження частинами по 512 КБ і до 8 запитів одразу — "
 +                + "так працює Telegram зі своїм тестовим прапорцем; якщо сервер відмовить, застосунок сам повернеться до звичайного режиму. "
-+                + "Розмір стікерів — від 50 до 150 відсотків (після зміни відкрийте чат знову).",
++                + "Розмір стікерів — від 50 до 150 відсотків (після зміни відкрийте чат знову). "
++                + "Стилі тексту: виділіть слова в полі повідомлення — у меню поруч із «Жирний» і «Курсив» з’явиться «Стилі» "
++                + "(рукописний, готичний, у кружечках, дрібні капітелі, догори дриґом, закреслений…). Це звичайні символи Unicode, "
++                + "тому їх бачать усі; кирилиця змінюється лише закресленням і підкресленням, бо для неї таких алфавітів немає.",
 +                "The keyboard hides as soon as you start scrolling the chat. \"To the start of the chat\" jumps to the very first message "
 +                        + "(the item appears after the chat is opened again). Faster files: downloads in parts of 512 KB with up to 8 requests at once — "
 +                        + "this is how Telegram works with its own test flag; if the server refuses, the app goes back to the usual mode by itself. "
-+                        + "Sticker size is 50 to 150 percent (open the chat again after changing it)."),
++                        + "Sticker size is 50 to 150 percent (open the chat again after changing it). "
++                        + "Text styles: select words in the message field and \"Styles\" appears in the menu next to \"Bold\" and \"Italic\" "
++                        + "(script, fraktur, circled, small caps, upside down, crossed out…). They are ordinary Unicode characters, "
++                        + "so everyone sees them; Cyrillic only gets crossed out or underlined, because it has no such alphabets."),
 +
 +        HEADER_OLD_LOOK("Вигляд застосунку", "App look"),
 +        OLD_LOOK("Старий вигляд (меню збоку)", "Old look (side menu)"),
@@ -4011,6 +4717,13 @@ index 000000000..09d0ceece
 +                + "Змінюється після перезапуску застосунку.",
 +                "Instead of the tabs at the bottom: the ☰ button in the chat list and a menu that slides in from the left: profile, accounts, "
 +                        + "new group, contacts, calls, saved messages, settings. Drag the menu to the left or tap the dark part to close it. "
++                        + "Applies after the app is restarted."),
++        AMOLED("Чорний AMOLED (темна тема)", "Black AMOLED (dark theme)"),
++        AMOLED_INFO("Справжній чорний фон списків, верхньої панелі та поля повідомлення в темній темі: економить батарею на AMOLED-екрані. "
++                + "Діє, поки ввімкнена темна тема (вручну чи автоматично); діалоги, повідомлення, текст і значки лишаються як у темі. "
++                + "Змінюється після перезапуску застосунку.",
++                "True black for the lists, the top bar and the message field in a dark theme: saves battery on an AMOLED screen. "
++                        + "Works while a dark theme is on (by hand or automatically); dialogs, messages, text and icons keep the colours of the theme. "
 +                        + "Applies after the app is restarted."),
 +        RESTART_TITLE("Перезапустити застосунок?", "Restart the app?"),
 +        RESTART_TEXT("Щоб змінити вигляд, застосунок треба перезапустити. Це займе кілька секунд.",
@@ -4543,7 +5256,7 @@ index 0ff4d685b..5f2c9d4a6 100644
                          Theme.chat_instantViewRectPaint.setColor(0x2bb0b5ba);
                          canvas.drawRoundRect(rect, AndroidUtilities.dp(6), AndroidUtilities.dp(6), Theme.chat_instantViewRectPaint);
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
-index 64cc01d7f..11c1d545c 100644
+index 64cc01d7f..97280529f 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 @@ -321,6 +321,7 @@ import org.telegram.ui.Components.spoilers.SpoilerEffect;
@@ -4615,7 +5328,15 @@ index 64cc01d7f..11c1d545c 100644
                      getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId());
                  } else {
                      MessagesController.getNotificationsSettings(currentAccount).edit().putInt("dialog_show_translate_count" + getDialogId(), 14).commit();
-@@ -30681,7 +30699,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -29119,6 +29137,7 @@ public class ChatActivity extends BaseFragment implements
+             }
+         }
+         fillActionModeMenu(menu, currentEncryptedChat, true, true);
++        org.telegram.ui.Aurora.AuroraFancy.addToMenu(menu);
+         return true;
+     }
+ 
+@@ -30681,7 +30700,7 @@ public class ChatActivity extends BaseFragment implements
  
          boolean showRestartTopic = !isInPreviewMode() && forumTopic != null && forumTopic.closed && !forumTopic.hidden && ChatObject.canManageTopic(currentAccount, currentChat, forumTopic);
          boolean showTranslate = (
@@ -4624,7 +5345,7 @@ index 64cc01d7f..11c1d545c 100644
                  getMessagesController().getTranslateController().isDialogTranslatable(getDialogId()) && !getMessagesController().getTranslateController().isTranslateDialogHidden(getDialogId()) :
                  !getMessagesController().premiumFeaturesBlocked() && preferences.getInt("dialog_show_translate_count" + did, 5) <= 0
          ) || DEBUG_TOP_PANELS;
-@@ -35671,6 +35689,14 @@ public class ChatActivity extends BaseFragment implements
+@@ -35671,6 +35690,14 @@ public class ChatActivity extends BaseFragment implements
                  getMediaDataController().addRecentSticker(MediaDataController.TYPE_FAVE, selectedObject, selectedObject.getDocument(), (int) (System.currentTimeMillis() / 1000), true);
                  break;
              }
@@ -4639,7 +5360,7 @@ index 64cc01d7f..11c1d545c 100644
              case OPTION_COPY_LINK: {
                  TLRPC.TL_channels_exportMessageLink req = new TLRPC.TL_channels_exportMessageLink();
                  if (selectedObject == replyingMessageObject && isComments) {
-@@ -47464,6 +47490,16 @@ public class ChatActivity extends BaseFragment implements
+@@ -47464,6 +47491,16 @@ public class ChatActivity extends BaseFragment implements
                      options.add(OPTION_COPY_LINK);
                      icons.add(R.drawable.msg_link);
                  }
@@ -4669,7 +5390,7 @@ index 19d0473fb..7494b4cad 100644
      }
  }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
-index b0057d603..169a2e5ad 100644
+index b0057d603..309372e76 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
 @@ -16734,6 +16734,9 @@ public class ChatActivityEnterView extends FrameLayout implements
@@ -4700,6 +5421,31 @@ index b0057d603..169a2e5ad 100644
                      runnable.run();
                  }
              });
+@@ -17734,7 +17737,9 @@ public class ChatActivityEnterView extends FrameLayout implements
+         messageEditText.hideActionMode();
+         final ItemOptions options = ItemOptions.makeOptions(sizeNotifierLayout != null ? sizeNotifierLayout : this, resourcesProvider, emojiButton, false, false, true);
+         options.setMaxHeight(dp(280));
+-        ChatActivity.fillActionModeMenu(new MenuToItemOptions(options, messageEditText), parentFragment.getCurrentEncryptedChat(), true, true);
++        final MenuToItemOptions formatMenu = new MenuToItemOptions(options, messageEditText);
++        ChatActivity.fillActionModeMenu(formatMenu, parentFragment.getCurrentEncryptedChat(), true, true);
++        org.telegram.ui.Aurora.AuroraFancy.addToMenu(formatMenu);
+         options.forceTop(true);
+         options.setOnDismiss(() -> {
+             if (formatOptions == options) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/EditTextCaption.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/EditTextCaption.java
+index 0442fdf45..9a57564e9 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/EditTextCaption.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/EditTextCaption.java
+@@ -818,6 +818,9 @@ public class EditTextCaption extends EditTextBoldCursor implements FloatingToolb
+         } else if (itemId == R.id.menu_translate) {
+             translateSelected();
+             return true;
++        } else if (itemId == org.telegram.ui.Aurora.AuroraFancy.MENU_ID) {
++            org.telegram.ui.Aurora.AuroraFancy.pick(this, resourcesProvider);
++            return true;
+         }
+         return false;
+     }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/TranslateAlert3.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/TranslateAlert3.java
 index 885137826..4a31b6716 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Components/TranslateAlert3.java
