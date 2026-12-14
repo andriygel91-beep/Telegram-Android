@@ -1256,6 +1256,21 @@ index 000000000..484b6a672
 +windowBackgroundWhiteLinkSelection=1033342207
 +windowBackgroundWhiteLinkText=-8224517
 +windowBackgroundWhiteValueText=-526740993
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/AutoDeleteMediaTask.java b/TMessagesProj/src/main/java/org/telegram/messenger/AutoDeleteMediaTask.java
+index f63e6a8db..8ffa7191a 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/AutoDeleteMediaTask.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/AutoDeleteMediaTask.java
+@@ -17,6 +17,10 @@ public class AutoDeleteMediaTask {
+     public static Set<String> usingFilePaths = Collections.newSetFromMap(new ConcurrentHashMap<>());
+ 
+     public static void run() {
++        if (org.telegram.ui.Aurora.AuroraViewOnly.any()) {
++            // an account is kept as view-only: its photos and files cannot be downloaded again, so they are not cleaned up
++            return;
++        }
+         int time = (int) (System.currentTimeMillis() / 1000);
+         if (Math.abs(time - SharedConfig.lastKeepMediaCheckTime) < 24 * 60 * 60) {
+             return;
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java b/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
 index c4a36329a..682e76025 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
@@ -1283,7 +1298,7 @@ index 2006a96c0..1b118e3a0 100644
              maxDownloadRequests = 8;
              maxDownloadRequestsBig = 8;
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
-index 5e8a3a77a..04736d73c 100644
+index 5e8a3a77a..3e42cc31b 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
 @@ -87,6 +87,8 @@ import org.telegram.ui.ActionBar.ActionBarLayout;
@@ -1354,7 +1369,37 @@ index 5e8a3a77a..04736d73c 100644
          if (task.replyId != 0 && task.monoForumPeerId == 0) {
              TLRPC.TL_messages_readDiscussion req = new TLRPC.TL_messages_readDiscussion();
              req.msg_id = (int) task.replyId;
-@@ -17039,15 +17052,17 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -14301,7 +14314,7 @@ public class MessagesController extends BaseController implements NotificationCe
+             req.token_type = SharedConfig.pushType;
+             for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                 UserConfig userConfig = UserConfig.getInstance(a);
+-                if (a != currentAccount && userConfig.isClientActivated()) {
++                if (a != currentAccount && userConfig.isClientActivated() && !org.telegram.ui.Aurora.AuroraViewOnly.isViewOnly(a)) {
+                     req.other_uids.add(userConfig.getClientUserId());
+                 }
+             }
+@@ -14312,6 +14325,11 @@ public class MessagesController extends BaseController implements NotificationCe
+     }
+ 
+     public void performLogout(int type) {
++        if (org.telegram.ui.Aurora.AuroraViewOnly.release(currentAccount) && type == 1) {
++            // the session of a view-only account has ended already: there is nothing to tell the server, only the phone is erased
++            GramWalletStorage.wipeForUser(ApplicationLoader.applicationContext, currentAccount, getUserConfig().getClientUserId());
++            type = 2;
++        }
+         if (type == 1) {
+             GramWalletStorage.wipeForUser(ApplicationLoader.applicationContext, currentAccount, getUserConfig().getClientUserId());
+             unregistedPush();
+@@ -14390,7 +14408,7 @@ public class MessagesController extends BaseController implements NotificationCe
+         req.secret = SharedConfig.pushAuthKey;
+         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+             UserConfig userConfig = UserConfig.getInstance(a);
+-            if (a != currentAccount && userConfig.isClientActivated()) {
++            if (a != currentAccount && userConfig.isClientActivated() && !org.telegram.ui.Aurora.AuroraViewOnly.isViewOnly(a)) {
+                 long uid = userConfig.getClientUserId();
+                 req.other_uids.add(uid);
+                 if (BuildVars.LOGS_ENABLED) {
+@@ -17039,15 +17057,17 @@ public class MessagesController extends BaseController implements NotificationCe
                  dialogs_read_outbox_max.put(dialogId, Math.max(value, update.max_id));
              } else if (baseUpdate instanceof TL_update.TL_updateDeleteMessages) {
                  TL_update.TL_updateDeleteMessages update = (TL_update.TL_updateDeleteMessages) baseUpdate;
@@ -1380,7 +1425,7 @@ index 5e8a3a77a..04736d73c 100644
              } else if (baseUpdate instanceof TL_update.TL_updateDeleteQuickReplyMessages) {
                  TL_update.TL_updateDeleteQuickReplyMessages update = (TL_update.TL_updateDeleteQuickReplyMessages) baseUpdate;
                  if (deletedQuickReplyMessages == null) {
-@@ -17569,16 +17584,18 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -17569,16 +17589,18 @@ public class MessagesController extends BaseController implements NotificationCe
                  if (BuildVars.LOGS_ENABLED) {
                      FileLog.d(baseUpdate + " channelId = " + update.channel_id);
                  }
@@ -1408,7 +1453,7 @@ index 5e8a3a77a..04736d73c 100644
              } else if (baseUpdate instanceof TL_update.TL_updateChannel) {
                  if (BuildVars.LOGS_ENABLED) {
                      TL_update.TL_updateChannel update = (TL_update.TL_updateChannel) baseUpdate;
-@@ -18079,6 +18096,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -18079,6 +18101,7 @@ public class MessagesController extends BaseController implements NotificationCe
                  for (int a = 0, size2 = messageObjects.size(); a < size2; a++) {
                      messagesRes.messages.add(messageObjects.get(a).messageOwner);
                  }
@@ -1416,7 +1461,7 @@ index 5e8a3a77a..04736d73c 100644
                  getMessagesStorage().putMessages(messagesRes, editingMessages.keyAt(b), -2, 0, false, 0, 0);
              }
              LongSparseArray<ArrayList<MessageObject>> editingMessagesFinal = editingMessages;
-@@ -19904,6 +19922,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -19904,6 +19927,9 @@ public class MessagesController extends BaseController implements NotificationCe
      }
  
      public SponsoredMessagesInfo getSponsoredMessages(long dialogId) {
@@ -1426,6 +1471,30 @@ index 5e8a3a77a..04736d73c 100644
          SponsoredMessagesInfo info = sponsoredMessages.get(dialogId);
          if (info != null && (info.loading || Math.abs(SystemClock.elapsedRealtime() - info.loadTime) <= 5 * 60 * 1000)) {
              return info;
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/PushListenerController.java b/TMessagesProj/src/main/java/org/telegram/messenger/PushListenerController.java
+index d63cdf50c..37d619bb1 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/PushListenerController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/PushListenerController.java
+@@ -200,7 +200,7 @@ public class PushListenerController {
+                     int account = UserConfig.selectedAccount;
+                     boolean foundAccount = false;
+                     for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+-                        if (UserConfig.getInstance(a).getClientUserId() == accountUserId) {
++                        if (UserConfig.getInstance(a).getClientUserId() == accountUserId && !org.telegram.ui.Aurora.AuroraViewOnly.isViewOnly(a)) {
+                             account = a;
+                             foundAccount = true;
+                             break;
+@@ -269,6 +269,10 @@ public class PushListenerController {
+                         case "SESSION_REVOKE": {
+                             AndroidUtilities.runOnUIThread(() -> {
+                                 if (UserConfig.getInstance(accountFinal).getClientUserId() != 0) {
++                                    if (org.telegram.ui.Aurora.AuroraViewOnlyUi.keep(accountFinal)) {
++                                        // the session has ended: keep the chats and the media, open the account as view-only
++                                        return;
++                                    }
+                                     UserConfig.getInstance(accountFinal).clearConfig();
+                                     MessagesController.getInstance(accountFinal).performLogout(0);
+                                 }
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/TranslateController.java b/TMessagesProj/src/main/java/org/telegram/messenger/TranslateController.java
 index 6e43132bf..3008bc842 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/TranslateController.java
@@ -1539,6 +1608,66 @@ index d3f942b01..0630f0af7 100644
          if (UserConfig.getInstance(currentAccount).isPremium() && MessagesController.getInstance(currentAccount).isSponsoredDisabled()) {
              return;
          }
+diff --git a/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java b/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
+index 56b762ca4..c9b26a39c 100644
+--- a/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
++++ b/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
+@@ -273,7 +273,7 @@ public class ConnectionsManager extends BaseController {
+         if (getUserConfig().getCurrentUser() != null) {
+             userPremium = getUserConfig().getCurrentUser().premium;
+         }
+-        init(SharedConfig.buildVersion(), TLRPC.LAYER, BuildVars.APP_ID, deviceModel, systemVersion, appVersion, langCode, systemLangCode, configPath, FileLog.getNetworkLogPath(), pushString, fingerprint, timezoneOffset, getUserConfig().getClientUserId(), userPremium, enablePushConnection);
++        init(SharedConfig.buildVersion(), TLRPC.LAYER, BuildVars.APP_ID, deviceModel, systemVersion, appVersion, langCode, systemLangCode, configPath, FileLog.getNetworkLogPath(), pushString, fingerprint, timezoneOffset, org.telegram.ui.Aurora.AuroraViewOnly.nativeUserId(currentAccount, getUserConfig().getClientUserId()), userPremium, enablePushConnection);
+     }
+ 
+     private String getRegId() {
+@@ -421,6 +421,11 @@ public class ConnectionsManager extends BaseController {
+     }
+ 
+     private void sendRequestInternal(TLObject object, RequestDelegate onComplete, RequestDelegateTimestamp onCompleteTimestamp, QuickAckDelegate onQuickAck, WriteToSocketDelegate onWriteToSocket, int flags, int datacenterId, int connectionType, boolean immediate, int requestToken) {
++        if (org.telegram.ui.Aurora.AuroraViewOnly.blocks(currentAccount, flags)) {
++            // view-only account (its session has ended): nothing is sent, as if there were no network
++            object.freeResources();
++            return;
++        }
+         if (BuildVars.LOGS_ENABLED) {
+             FileLog.d("send request " + object + " with token = " + requestToken);
+         }
+@@ -654,6 +659,10 @@ public class ConnectionsManager extends BaseController {
+     }
+ 
+     public void setUserId(long id) {
++        if (id != 0 && org.telegram.ui.Aurora.AuroraViewOnly.isViewOnly(currentAccount)) {
++            // a view-only account has no session: the network layer must not start using one for it
++            return;
++        }
+         native_setUserId(currentAccount, id);
+     }
+ 
+@@ -880,6 +889,10 @@ public class ConnectionsManager extends BaseController {
+         AndroidUtilities.runOnUIThread(() -> {
+             AccountInstance accountInstance = AccountInstance.getInstance(currentAccount);
+             if (accountInstance.getUserConfig().getClientUserId() != 0) {
++                if (org.telegram.ui.Aurora.AuroraViewOnlyUi.keep(currentAccount)) {
++                    // the session has ended: keep the chats and the media, open the account as view-only
++                    return;
++                }
+                 accountInstance.getUserConfig().clearConfig();
+                 accountInstance.getMessagesController().performLogout(0);
+             }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBar.java b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBar.java
+index b787c2faf..8f595af32 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBar.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBar.java
+@@ -1856,7 +1856,7 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
+         }
+ 
+ 
+-        CharSequence textToSet = title != null ? LocaleController.getString(title, titleId) : lastTitle;
++        CharSequence textToSet = title != null ? org.telegram.ui.Aurora.AuroraViewOnly.overlayText(title, titleId) : lastTitle;
+         Drawable rightDrawableToSet = title != null ? null : lastRightDrawable;
+         boolean ellipsize = false;
+         if (title != null) {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
 index 9a7922587..d4ec06963 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
@@ -1736,10 +1865,10 @@ index 000000000..431127da1
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
 new file mode 100644
-index 000000000..7b19cd9e8
+index 000000000..dfa534703
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,310 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.content.Context;
@@ -1748,7 +1877,8 @@ index 000000000..7b19cd9e8
 +import org.telegram.messenger.ApplicationLoader;
 +
 +/**
-+ * Switches of the Aurora extras. Everything is OFF until the person turns it on in Settings → Aurora.
++ * Switches of the Aurora extras. Everything is OFF until the person turns it on in Settings → Aurora
++ * (the one exception is {@link #viewOnlyMode()}, which only protects data and is ON).
 + * <p>
 + * The getters are called from hot paths (typing, read tasks, message cells), so they only read an
 + * in-memory preferences map and never throw: if the preferences cannot be opened the feature stays off.
@@ -1777,6 +1907,7 @@ index 000000000..7b19cd9e8
 +    public static final String OLD_LOOK = "old_look";
 +    public static final String AMOLED = "amoled_black";
 +    public static final String FANCY_TEXT = "fancy_text";
++    public static final String VIEW_ONLY = "view_only_session";
 +
 +    private static final String STICKER_PERCENT = "sticker_percent";
 +
@@ -1984,6 +2115,21 @@ index 000000000..7b19cd9e8
 +    /** Add "Text styles" (script, fraktur, circled, small caps, upside down ...) to the menu of the selected text in the message field. */
 +    public static boolean fancyText() {
 +        return get(FANCY_TEXT);
++    }
++
++    /**
++     * When the server ends the session of an account (it is closed from another device, revoked ...) keep the chats and
++     * the media on this device and open the account as view-only, instead of erasing it as Telegram does. This is the one
++     * switch that is ON until the person turns it off: it protects data that cannot be downloaded again (secret chats,
++     * deleted messages, media that has already expired on the server). If the preferences cannot be read it stays ON,
++     * because keeping the data is the safe side; the account is erased only when the person has turned this off.
++     */
++    public static boolean viewOnlyMode() {
++        try {
++            return prefs().getBoolean(VIEW_ONLY, true);
++        } catch (Throwable ignore) {
++            return true;
++        }
 +    }
 +
 +    /** Keeps a stored value inside the range the settings offer, so a damaged value never makes stickers invisible. */
@@ -2231,7 +2377,7 @@ index 000000000..3eec7578e
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDrawer.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDrawer.java
 new file mode 100644
-index 000000000..f8a8e3503
+index 000000000..7a5edffa7
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDrawer.java
 @@ -0,0 +1,524 @@
@@ -2664,7 +2810,7 @@ index 000000000..f8a8e3503
 +            header.addView(avatar, LayoutHelper.createLinear(64, 64, Gravity.LEFT));
 +
 +            final TextView name = text(context, 17, true, Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
-+            name.setText(user != null ? UserObject.getUserName(user) : "");
++            name.setText(user != null ? AuroraViewOnly.label(UserConfig.selectedAccount, UserObject.getUserName(user)) : "");
 +            final LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT);
 +            nameParams.topMargin = AndroidUtilities.dp(12);
 +            header.addView(name, nameParams);
@@ -2693,7 +2839,7 @@ index 000000000..f8a8e3503
 +            avatarParams.leftMargin = AndroidUtilities.dp(18);
 +            row.addView(avatar, avatarParams);
 +            final TextView name = text(context, 15, true, Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
-+            name.setText(user != null ? UserObject.getUserName(user) : "");
++            name.setText(user != null ? AuroraViewOnly.label(account, UserObject.getUserName(user)) : "");
 +            final LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1f);
 +            nameParams.leftMargin = AndroidUtilities.dp(30);
 +            nameParams.rightMargin = AndroidUtilities.dp(16);
@@ -4166,10 +4312,10 @@ index 000000000..b461ca62d
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
 new file mode 100644
-index 000000000..b376db3dc
+index 000000000..1cde85680
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
-@@ -0,0 +1,411 @@
+@@ -0,0 +1,422 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.app.Activity;
@@ -4192,8 +4338,9 @@ index 000000000..b376db3dc
 +
 +/**
 + * Settings → Aurora: chat translation with Gemini, convenience switches, chat and files, look and privacy,
-+ * ghost mode, hiding ads, keeping deleted messages and the history of edits.
-+ * Every switch is off until the person turns it on; the risky ones ask to confirm the risk once,
++ * ghost mode, hiding ads, keeping deleted messages, the history of edits and the view-only mode.
++ * Every switch is off until the person turns it on (the view-only switch is the one exception: it only protects
++ * the data, so it starts on); the risky ones ask to confirm the risk once,
 + * and translation asks for a Gemini key and for consent to send text to Google.
 + */
 +public class AuroraSettingsActivity extends UniversalFragment {
@@ -4222,6 +4369,7 @@ index 000000000..b376db3dc
 +    private static final int ID_OLD_LOOK = 22;
 +    private static final int ID_AMOLED = 23;
 +    private static final int ID_FANCY_TEXT = 24;
++    private static final int ID_VIEW_ONLY = 25;
 +
 +    @Override
 +    protected boolean useSimpleActionBar() {
@@ -4307,6 +4455,10 @@ index 000000000..b376db3dc
 +            items.add(UItem.asButton(ID_CLEAR_EDITS, AuroraText.t(T.CLEAR_EDITS), String.valueOf(edits)));
 +        }
 +        items.add(UItem.asShadow(AuroraText.t(T.KEEP_INFO)));
++
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_SESSION)));
++        items.add(UItem.asCheck(ID_VIEW_ONLY, AuroraText.t(T.VIEW_ONLY)).setChecked(AuroraConfig.viewOnlyMode()));
++        items.add(UItem.asShadow(AuroraText.t(T.VIEW_ONLY_INFO)));
 +    }
 +
 +    @Override
@@ -4314,6 +4466,9 @@ index 000000000..b376db3dc
 +        switch (item.id) {
 +            case ID_OLD_LOOK:
 +                toggleOnRestart(AuroraConfig.OLD_LOOK);
++                break;
++            case ID_VIEW_ONLY:
++                flip(AuroraConfig.VIEW_ONLY);
 +                break;
 +            case ID_AMOLED:
 +                toggleOnRestart(AuroraConfig.AMOLED);
@@ -4438,6 +4593,8 @@ index 000000000..b376db3dc
 +                return AuroraConfig.amoledChosen();
 +            case AuroraConfig.FANCY_TEXT:
 +                return AuroraConfig.fancyText();
++            case AuroraConfig.VIEW_ONLY:
++                return AuroraConfig.viewOnlyMode();
 +            default:
 +                return false;
 +        }
@@ -4583,10 +4740,10 @@ index 000000000..b376db3dc
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
 new file mode 100644
-index 000000000..60f638906
+index 000000000..5a5685725
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,266 @@
 +package org.telegram.ui.Aurora;
 +
 +import org.telegram.messenger.LocaleController;
@@ -4732,6 +4889,46 @@ index 000000000..60f638906
 +        RESTART_LATER("Пізніше", "Later"),
 +        RESTART_FAILED("Не вдалося перезапустити. Закрийте застосунок і відкрийте його знову.",
 +                "Couldn't restart. Close the app and open it again."),
++
++        HEADER_SESSION("Сесія акаунта", "Account session"),
++        VIEW_ONLY("Лише перегляд, якщо сесію завершено", "View only when the session ends"),
++        VIEW_ONLY_INFO("Якщо сервер Telegram завершить сесію акаунта (наприклад, її закрили з іншого пристрою), застосунок не стирає чати, "
++                + "фото й файли, а відкриває акаунт у режимі «лише перегляд»: усе, що вже збережено в пам’яті телефону, можна читати, "
++                + "а надсилати повідомлення й завантажувати нове не можна. Щоб знову користуватися акаунтом, увійдіть у нього ще раз — "
++                + "збережені дані лишаться окремим акаунтом, доки ви самі їх не видалите. Якщо вимкнути перемикач, Telegram стиратиме все, "
++                + "як зазвичай. Дані лишаються на телефоні, тому ввімкніть код-пароль.",
++                "If Telegram's server ends the session of an account (for example, it was closed from another device), the app does not "
++                        + "erase the chats, photos and files but opens the account as \"view only\": everything already saved on the phone can be "
++                        + "read, but messages can't be sent and nothing new can be downloaded. To use the account again, log in to it once more — "
++                        + "the saved data stays as a separate account until you remove it yourself. With the switch off, Telegram erases "
++                        + "everything as usual. The data stays on the phone, so turn on a passcode."),
++        VIEW_ONLY_TITLE("Лише перегляд", "View only"),
++        VIEW_ONLY_BAR("Режим лише перегляду", "View-only mode"),
++        VIEW_ONLY_BAR_SUB("Сесію завершено, повідомлення не надсилаються. Торкніться, щоб дізнатися більше.",
++                "The session has ended; messages can't be sent. Tap to learn more."),
++        VIEW_ONLY_DIALOG_TITLE("Сесію завершено", "The session has ended"),
++        VIEW_ONLY_DIALOG_TEXT("Сервер Telegram більше не визнає цей вхід (наприклад, сесію завершили з іншого пристрою). "
++                + "Застосунок відкрито в режимі лише перегляду: чати, фото й файли, що вже збережені на телефоні, нікуди не зникли "
++                + "і доступні для читання. Надсилати й отримувати повідомлення та завантажувати файли, яких немає в пам’яті, не можна."
++                + "\n\nЩоб знову користуватися акаунтом, увійдіть у нього ще раз: збережені дані лишаться окремо, доки ви самі їх "
++                + "не видалите. Таємні чати після нового входу не відновлюються — їх можна прочитати лише тут.",
++                "Telegram's server no longer accepts this login (for example, the session was closed from another device). "
++                        + "The app is open in view-only mode: the chats, photos and files already saved on the phone are still here and "
++                        + "can be read. Messages can't be sent or received, and files that are not saved on the phone can't be downloaded."
++                        + "\n\nTo use the account again, log in to it once more: the saved data stays separate until you remove it "
++                        + "yourself. Secret chats do not come back after a new login — they can only be read here."),
++        VIEW_ONLY_RELOGIN("Увійти знову", "Log in again"),
++        VIEW_ONLY_WIPE("Стерти", "Erase"),
++        VIEW_ONLY_OK("Закрити", "Close"),
++        VIEW_ONLY_WIPE_TITLE("Стерти дані акаунта?", "Erase the account data?"),
++        VIEW_ONLY_WIPE_TEXT("Чати, фото й файли цього акаунта буде видалено з телефону. Це не можна скасувати.",
++                "The chats, photos and files of this account will be removed from the phone. This can't be undone."),
++        VIEW_ONLY_WIPE_YES("Стерти й вийти", "Erase and log out"),
++        VIEW_ONLY_NO_ROOM("Немає місця для ще одного акаунта. Спершу вийдіть з одного з акаунтів або ввімкніть "
++                + "«До 5 акаунтів без Premium» в налаштуваннях Aurora.",
++                "There is no room for another account. Log out of one of the accounts first, or turn on "
++                        + "\"Up to 5 accounts without Premium\" in the Aurora settings."),
++        VIEW_ONLY_TAG("лише перегляд", "view only"),
 +
 +        HEADER_LOOK("Вигляд і приватність", "Look and privacy"),
 +        HIDE_STORIES("Прибрати рядок історій", "Hide the stories row"),
@@ -5187,6 +5384,384 @@ index 000000000..73e7f8b23
 +        return out;
 +    }
 +}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraViewOnly.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraViewOnly.java
+new file mode 100644
+index 000000000..4e216c3d6
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraViewOnly.java
+@@ -0,0 +1,213 @@
++package org.telegram.ui.Aurora;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++import org.telegram.messenger.ApplicationLoader;
++import org.telegram.messenger.FileLog;
++import org.telegram.messenger.LocaleController;
++import org.telegram.messenger.UserConfig;
++import org.telegram.tgnet.ConnectionsManager;
++
++import java.util.concurrent.atomic.AtomicLongArray;
++
++/**
++ * View-only accounts.
++ * <p>
++ * When the server ends the session of an account (it is closed from another device, revoked, the key is dropped ...)
++ * Telegram erases the account from the phone: the database with the chats and the settings. Here such an account is kept
++ * instead. It stays in its slot, the chats and the media that are on the phone can still be read, and nothing is sent
++ * to the server for it any more: {@link #blocks(int, int)} stops the requests that need a session, and the network layer
++ * is told that nobody is logged in ({@code setUserId(0)}), so it does not try to use the dead key.
++ * <p>
++ * The state is the id of the user that was signed in when the session ended, per slot. It is compared with the user
++ * that is in the slot now, so a slot that gets another user (after the account was erased and somebody logged in) is
++ * never taken for a view-only one by mistake. This class is plain logic, the windows and the texts around it are in
++ * {@link AuroraViewOnlyUi}.
++ */
++public final class AuroraViewOnly {
++
++    /** Stands for the title "View only" in the title overlay of the action bar, where Telegram puts "Connecting...". */
++    public static final String TITLE_KEY = "AuroraViewOnly";
++
++    private static final String PREFS = "aurora_view_only";
++    private static final int COUNT = UserConfig.MAX_ACCOUNT_COUNT;
++
++    /** The user that was signed in when the session ended, 0 = the account is not view-only. */
++    private static final AtomicLongArray users = new AtomicLongArray(COUNT);
++    private static volatile boolean loaded;
++
++    /** The explaining window has been shown for the account since the process started. */
++    private static final boolean[] noticed = new boolean[COUNT];
++
++    private AuroraViewOnly() {
++    }
++
++    private static String key(int account) {
++        return "user" + account;
++    }
++
++    private static boolean valid(int account) {
++        return account >= 0 && account < COUNT;
++    }
++
++    private static void load() {
++        if (loaded) {
++            return;
++        }
++        synchronized (AuroraViewOnly.class) {
++            if (loaded) {
++                return;
++            }
++            final Context context = ApplicationLoader.applicationContext;
++            if (context == null) {
++                return;
++            }
++            try {
++                final SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
++                for (int a = 0; a < COUNT; a++) {
++                    users.set(a, preferences.getLong(key(a), 0L));
++                }
++            } catch (Throwable t) {
++                FileLog.e(t);
++            }
++            loaded = true;
++        }
++    }
++
++    private static void save(int account, long user) {
++        try {
++            final Context context = ApplicationLoader.applicationContext;
++            if (context == null) {
++                return;
++            }
++            final SharedPreferences.Editor editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
++            if (user != 0) {
++                editor.putLong(key(account), user);
++            } else {
++                editor.remove(key(account));
++            }
++            // written at once: this happens rarely and the process may be killed right after
++            editor.commit();
++        } catch (Throwable t) {
++            FileLog.e(t);
++        }
++    }
++
++    /** True when the account is kept as view-only: its session has ended, but the data is still on the phone. */
++    public static boolean isViewOnly(int account) {
++        if (!valid(account)) {
++            return false;
++        }
++        load();
++        final long stored = users.get(account);
++        return stored != 0 && UserConfig.getInstance(account).getClientUserId() == stored;
++    }
++
++    /** True when at least one account is view-only. */
++    public static boolean any() {
++        for (int a = 0; a < COUNT; a++) {
++            if (isViewOnly(a)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /**
++     * The server ended the session of the account. Returns true when the account is kept as view-only, so the caller must
++     * not erase it; false when the caller has to do what Telegram does (erase the account and log out). An account that
++     * is already view-only stays so, whatever the switch says now.
++     */
++    public static boolean freeze(int account) {
++        if (!valid(account)) {
++            return false;
++        }
++        final long user = UserConfig.getInstance(account).getClientUserId();
++        if (user == 0) {
++            return false;
++        }
++        if (isViewOnly(account)) {
++            return true;
++        }
++        if (!AuroraConfig.viewOnlyMode()) {
++            return false;
++        }
++        users.set(account, user);
++        save(account, user);
++        synchronized (noticed) {
++            noticed[account] = false;
++        }
++        try {
++            // nobody is logged in for the network layer: it stops using the dead session and keeps the requests that
++            // need one waiting (they are not even given to it, see blocks())
++            ConnectionsManager.getInstance(account).setUserId(0);
++        } catch (Throwable t) {
++            FileLog.e(t);
++        }
++        return true;
++    }
++
++    /**
++     * The account is being erased, or a new session starts in its slot: it is not view-only any more. Returns whether it
++     * was view-only, so the caller knows that there is no session to tell the server about.
++     */
++    public static boolean release(int account) {
++        if (!valid(account)) {
++            return false;
++        }
++        final boolean was = isViewOnly(account);
++        if (users.get(account) != 0) {
++            users.set(account, 0L);
++            save(account, 0L);
++        }
++        synchronized (noticed) {
++            noticed[account] = false;
++        }
++        return was;
++    }
++
++    /**
++     * True for a request that must not be sent: the account has no session any more, and only the requests that do not
++     * need one (logging in, the configuration) may go. A blocked request is dropped, as if the phone had no network.
++     */
++    public static boolean blocks(int account, int flags) {
++        return (flags & ConnectionsManager.RequestFlagWithoutLogin) == 0 && isViewOnly(account);
++    }
++
++    /** The user id that the network layer is told about: nobody for a view-only account. */
++    public static long nativeUserId(int account, long userId) {
++        return isViewOnly(account) ? 0 : userId;
++    }
++
++    /** True once per process and account, until the notice has been shown: the window that explains the mode. */
++    public static boolean takeNotice(int account) {
++        if (!valid(account) || !isViewOnly(account)) {
++            return false;
++        }
++        synchronized (noticed) {
++            if (noticed[account]) {
++                return false;
++            }
++            noticed[account] = true;
++            return true;
++        }
++    }
++
++    /** The text of the title overlay: "View only" for {@link #TITLE_KEY}, what Telegram says for any other key. */
++    public static String overlayText(String key, int resourceId) {
++        if (TITLE_KEY.equals(key)) {
++            return AuroraText.t(AuroraText.T.VIEW_ONLY_TITLE);
++        }
++        return LocaleController.getString(key, resourceId);
++    }
++
++    /** The name of an account in a list, with a mark when it is view-only. */
++    public static String label(int account, String name) {
++        final String text = name == null ? "" : name;
++        if (!isViewOnly(account)) {
++            return text;
++        }
++        return text + " " + (char) 183 + " " + AuroraText.t(AuroraText.T.VIEW_ONLY_TAG);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraViewOnlyUi.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraViewOnlyUi.java
+new file mode 100644
+index 000000000..4d1aecc83
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraViewOnlyUi.java
+@@ -0,0 +1,140 @@
++package org.telegram.ui.Aurora;
++
++import android.app.Activity;
++import android.graphics.Typeface;
++import android.text.SpannableStringBuilder;
++import android.text.Spanned;
++import android.text.style.StyleSpan;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.FileLog;
++import org.telegram.messenger.MessagesController;
++import org.telegram.messenger.NotificationCenter;
++import org.telegram.messenger.UserConfig;
++import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.LaunchActivity;
++import org.telegram.ui.LoginActivity;
++
++/**
++ * The windows and the texts of the view-only mode (see {@link AuroraViewOnly} for what the mode is): the notice that
++ * explains it, the strip that replaces the message field in a chat, and the two ways out of it: logging in again or
++ * erasing the account from the phone.
++ */
++public final class AuroraViewOnlyUi {
++
++    private AuroraViewOnlyUi() {
++    }
++
++    /**
++     * Called where Telegram would erase an account whose session has ended. Returns true when the account is kept as
++     * view-only, and then the caller must not erase it.
++     */
++    public static boolean keep(int account) {
++        boolean kept;
++        try {
++            kept = AuroraViewOnly.freeze(account);
++        } catch (Throwable t) {
++            // keeping the data is the safe side
++            FileLog.e(t);
++            return true;
++        }
++        if (kept) {
++            refresh(account);
++        }
++        return kept;
++    }
++
++    /** Tells the screens that are open: the title of the chat list and the strip under a chat change. */
++    private static void refresh(int account) {
++        AndroidUtilities.runOnUIThread(() -> {
++            try {
++                NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.didUpdateConnectionState);
++                final LaunchActivity activity = LaunchActivity.instance;
++                if (activity != null) {
++                    activity.updateCurrentConnectionState(UserConfig.selectedAccount);
++                }
++            } catch (Throwable t) {
++                FileLog.e(t);
++            }
++        });
++    }
++
++    /** The text that replaces the message field in a chat: a bold line and a hint. */
++    public static CharSequence barText() {
++        final SpannableStringBuilder text = new SpannableStringBuilder(AuroraText.t(AuroraText.T.VIEW_ONLY_BAR));
++        text.setSpan(new StyleSpan(Typeface.BOLD), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
++        text.append('\n').append(AuroraText.t(AuroraText.T.VIEW_ONLY_BAR_SUB));
++        return text;
++    }
++
++    /** Shows the explaining window once for the account (per process); called when the title of the app is refreshed. */
++    public static void noticeOnce(Activity activity, int account) {
++        if (activity == null || activity.isFinishing() || !AuroraViewOnly.takeNotice(account)) {
++            return;
++        }
++        showNotice(activity, account);
++    }
++
++    /** The window that explains the mode, with the ways out of it. */
++    public static void showNotice(Activity activity, int account) {
++        if (activity == null) {
++            return;
++        }
++        try {
++            final AlertDialog.Builder builder = new AlertDialog.Builder(activity);
++            builder.setTitle(AuroraText.t(AuroraText.T.VIEW_ONLY_DIALOG_TITLE));
++            builder.setMessage(AuroraText.t(AuroraText.T.VIEW_ONLY_DIALOG_TEXT));
++            builder.setPositiveButton(AuroraText.t(AuroraText.T.VIEW_ONLY_RELOGIN), (dialog, which) -> logInAgain(activity));
++            builder.setNeutralButton(AuroraText.t(AuroraText.T.VIEW_ONLY_WIPE), (dialog, which) -> confirmErase(activity, account));
++            builder.setNegativeButton(AuroraText.t(AuroraText.T.VIEW_ONLY_OK), null);
++            builder.show();
++        } catch (Throwable t) {
++            FileLog.e(t);
++        }
++    }
++
++    /** A new session goes to a free slot: the saved data of the old one stays where it is, as an account of its own. */
++    private static void logInAgain(Activity activity) {
++        try {
++            final LaunchActivity launch = LaunchActivity.instance;
++            if (launch == null || launch.getActionBarLayout() == null) {
++                return;
++            }
++            final int free = AuroraDrawer.freeAccount();
++            if (free < 0) {
++                final AlertDialog.Builder builder = new AlertDialog.Builder(activity);
++                builder.setTitle(AuroraText.t(AuroraText.T.VIEW_ONLY_DIALOG_TITLE));
++                builder.setMessage(AuroraText.t(AuroraText.T.VIEW_ONLY_NO_ROOM));
++                builder.setPositiveButton(AuroraText.t(AuroraText.T.VIEW_ONLY_OK), null);
++                builder.show();
++                return;
++            }
++            launch.getActionBarLayout().presentFragment(new LoginActivity(free));
++        } catch (Throwable t) {
++            FileLog.e(t);
++        }
++    }
++
++    private static void confirmErase(Activity activity, int account) {
++        try {
++            final AlertDialog.Builder builder = new AlertDialog.Builder(activity);
++            builder.setTitle(AuroraText.t(AuroraText.T.VIEW_ONLY_WIPE_TITLE));
++            builder.setMessage(AuroraText.t(AuroraText.T.VIEW_ONLY_WIPE_TEXT));
++            builder.setPositiveButton(AuroraText.t(AuroraText.T.VIEW_ONLY_WIPE_YES), (dialog, which) -> erase(account));
++            builder.setNegativeButton(AuroraText.t(AuroraText.T.CANCEL), null);
++            builder.makeRed(AlertDialog.BUTTON_POSITIVE);
++            builder.show();
++        } catch (Throwable t) {
++            FileLog.e(t);
++        }
++    }
++
++    /** The usual log-out of Telegram; for a view-only account it only erases the phone, see MessagesController.performLogout. */
++    private static void erase(int account) {
++        try {
++            MessagesController.getInstance(account).performLogout(2);
++        } catch (Throwable t) {
++            FileLog.e(t);
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/AccountSelectCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/AccountSelectCell.java
+index 0f089a430..16616f6bf 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/AccountSelectCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/AccountSelectCell.java
+@@ -134,7 +134,7 @@ public class AccountSelectCell extends FrameLayout {
+         accountNumber = account;
+         TLRPC.User user = UserConfig.getInstance(accountNumber).getCurrentUser();
+         avatarDrawable.setInfo(account, user);
+-        textView.setText(ContactsController.formatName(user.first_name, user.last_name));
++        textView.setText(org.telegram.ui.Aurora.AuroraViewOnly.label(account, ContactsController.formatName(user.first_name, user.last_name)));
+         imageView.getImageReceiver().setCurrentAccount(account);
+         imageView.setForUserOrChat(user, avatarDrawable);
+         checkImageView.setVisibility(check && account == UserConfig.selectedAccount ? VISIBLE : INVISIBLE);
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/AppIconsSelectorCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/AppIconsSelectorCell.java
 index 291afe9ef..083b18dc0 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/AppIconsSelectorCell.java
@@ -5256,7 +5831,7 @@ index 0ff4d685b..5f2c9d4a6 100644
                          Theme.chat_instantViewRectPaint.setColor(0x2bb0b5ba);
                          canvas.drawRoundRect(rect, AndroidUtilities.dp(6), AndroidUtilities.dp(6), Theme.chat_instantViewRectPaint);
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
-index 64cc01d7f..97280529f 100644
+index 64cc01d7f..366f80408 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 @@ -321,6 +321,7 @@ import org.telegram.ui.Components.spoilers.SpoilerEffect;
@@ -5319,7 +5894,18 @@ index 64cc01d7f..97280529f 100644
                      releaseNewsAnchor();
                      if (newState == RecyclerView.SCROLL_STATE_SETTLING) {
                          wasManualScroll = true;
-@@ -10094,7 +10112,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -8669,6 +8687,10 @@ public class ChatActivity extends BaseFragment implements
+         bottomChannelButtonsLayout.getContainer().addView(bottomOverlayLinksText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.CENTER));
+         ThemeBind.selectorBackground(bottomOverlayLinksText, Theme.createSelectorDrawable(getThemedColor(Theme.key_listSelector), Theme.RIPPLE_MASK_ALL), null, ThemeBind.of(Theme.key_listSelector), getResourceProvider());
+         bottomOverlayLinksText.setOnClickListener(v -> {
++            if (chatMode == MODE_DEFAULT && org.telegram.ui.Aurora.AuroraViewOnly.isViewOnly(currentAccount)) {
++                org.telegram.ui.Aurora.AuroraViewOnlyUi.showNotice(getParentActivity(), currentAccount);
++                return;
++            }
+             if (chatMode == MODE_DEFAULT && getMessagesController().config.freezeUntilDate.get() > getConnectionsManager().getCurrentTime() && !AccountFrozenAlert.isSpamBot(currentAccount, currentUser)) {
+                 AccountFrozenAlert.show(getContext(), currentAccount, getResourceProvider());
+             }
+@@ -10094,7 +10116,7 @@ public class ChatActivity extends BaseFragment implements
          translateButton = new TranslateButton(getContext(), this, themeDelegate) {
              @Override
              protected void onButtonClick() {
@@ -5328,7 +5914,18 @@ index 64cc01d7f..97280529f 100644
                      getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId());
                  } else {
                      MessagesController.getNotificationsSettings(currentAccount).edit().putInt("dialog_show_translate_count" + getDialogId(), 14).commit();
-@@ -29119,6 +29137,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -23249,6 +23271,10 @@ public class ChatActivity extends BaseFragment implements
+             }
+         } else if (id == NotificationCenter.didUpdateConnectionState) {
+             int state = ConnectionsManager.getInstance(account).getConnectionState();
++            if (org.telegram.ui.Aurora.AuroraViewOnly.isViewOnly(currentAccount)) {
++                // the session has just ended (Aurora view-only mode): the message field gives way to the notice
++                updateBottomOverlay();
++            }
+         } else if (id == NotificationCenter.chatOnlineCountDidLoad) {
+             Long chatId = (Long) args[0];
+             if (chatInfo == null || currentChat == null || currentChat.id != chatId) {
+@@ -29119,6 +29145,7 @@ public class ChatActivity extends BaseFragment implements
              }
          }
          fillActionModeMenu(menu, currentEncryptedChat, true, true);
@@ -5336,7 +5933,31 @@ index 64cc01d7f..97280529f 100644
          return true;
      }
  
-@@ -30681,7 +30700,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -29196,7 +29223,22 @@ public class ChatActivity extends BaseFragment implements
+         boolean showSuggestButton = false;
+         boolean showSearchButton = chatMode == MODE_DEFAULT && ChatObject.isChannelOrGiga(currentChat);
+         boolean showGigaGroupButton = false;
+-        if (chatMode == MODE_DEFAULT && getMessagesController().isFrozen() && !AccountFrozenAlert.isSpamBot(currentAccount, currentUser)) {
++        if (chatMode == MODE_DEFAULT && org.telegram.ui.Aurora.AuroraViewOnly.isViewOnly(currentAccount)) {
++            // Aurora view-only mode: the session has ended, the chat can be read but nothing can be sent
++            if (bottomOverlayStartButton != null) {
++                bottomOverlayStartButton.setVisibility(View.INVISIBLE);
++            }
++            forceVisible = true;
++            showSearchButton = false;
++            bottomOverlayLinks = true;
++            bottomOverlayChatText.setVisibility(View.GONE);
++            bottomOverlayLinksText.setVisibility(View.VISIBLE);
++            ThemeBind.textColor(bottomOverlayLinksText, Theme.key_graySectionText, getResourceProvider());
++            bottomOverlayLinksText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
++            bottomOverlayLinksText.setText(org.telegram.ui.Aurora.AuroraViewOnlyUi.barText());
++            bottomOverlayLinksText.setClickable(true);
++            showBottomOverlayProgress(false, false);
++        } else if (chatMode == MODE_DEFAULT && getMessagesController().isFrozen() && !AccountFrozenAlert.isSpamBot(currentAccount, currentUser)) {
+             if (bottomOverlayStartButton != null) {
+                 bottomOverlayStartButton.setVisibility(View.INVISIBLE);
+             }
+@@ -30681,7 +30723,7 @@ public class ChatActivity extends BaseFragment implements
  
          boolean showRestartTopic = !isInPreviewMode() && forumTopic != null && forumTopic.closed && !forumTopic.hidden && ChatObject.canManageTopic(currentAccount, currentChat, forumTopic);
          boolean showTranslate = (
@@ -5345,7 +5966,7 @@ index 64cc01d7f..97280529f 100644
                  getMessagesController().getTranslateController().isDialogTranslatable(getDialogId()) && !getMessagesController().getTranslateController().isTranslateDialogHidden(getDialogId()) :
                  !getMessagesController().premiumFeaturesBlocked() && preferences.getInt("dialog_show_translate_count" + did, 5) <= 0
          ) || DEBUG_TOP_PANELS;
-@@ -35671,6 +35690,14 @@ public class ChatActivity extends BaseFragment implements
+@@ -35671,6 +35713,14 @@ public class ChatActivity extends BaseFragment implements
                  getMediaDataController().addRecentSticker(MediaDataController.TYPE_FAVE, selectedObject, selectedObject.getDocument(), (int) (System.currentTimeMillis() / 1000), true);
                  break;
              }
@@ -5360,7 +5981,7 @@ index 64cc01d7f..97280529f 100644
              case OPTION_COPY_LINK: {
                  TLRPC.TL_channels_exportMessageLink req = new TLRPC.TL_channels_exportMessageLink();
                  if (selectedObject == replyingMessageObject && isComments) {
-@@ -47464,6 +47491,16 @@ public class ChatActivity extends BaseFragment implements
+@@ -47464,6 +47514,16 @@ public class ChatActivity extends BaseFragment implements
                      options.add(OPTION_COPY_LINK);
                      icons.add(R.drawable.msg_link);
                  }
@@ -8122,10 +8743,30 @@ index c1f80c149..10295b41f 100644
                              return;
                          }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
-index 52638cf0e..209a5b2ab 100644
+index 52638cf0e..8241baa1b 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
-@@ -8622,6 +8622,11 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+@@ -8488,10 +8488,18 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+         }
+     }
+ 
+-    private void updateCurrentConnectionState(int account) {
++    public void updateCurrentConnectionState(int account) {
+         if (actionBarLayout == null) {
+             return;
+         }
++        if (org.telegram.ui.Aurora.AuroraViewOnly.isViewOnly(currentAccount)) {
++            // the session of this account has ended: say so instead of "Connecting...", and explain it once.
++            // The id is a string that no other state uses (the stories cell tells the states apart by it); the text
++            // comes from the key, see AuroraViewOnly.overlayText
++            actionBarLayout.setTitleOverlayText(org.telegram.ui.Aurora.AuroraViewOnly.TITLE_KEY, R.string.Done, null);
++            org.telegram.ui.Aurora.AuroraViewOnlyUi.noticeOnce(this, currentAccount);
++            return;
++        }
+         String title = null;
+         int titleId = 0;
+         Runnable action = null;
+@@ -8622,6 +8630,11 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
              if (invoked) finish();
              return false;
          }
@@ -8199,6 +8840,38 @@ index 49bf82153..82370e3f1 100644
          }
      }
  }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java
+index 55e46503f..b666c218c 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java
+@@ -1684,6 +1684,8 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
+     private boolean pendingSwitchingAccount;
+ 
+     private void onAuthSuccess(TLRPC.TL_auth_authorization res, boolean afterSignup) {
++        // a new session starts in this slot: whatever it held as a view-only account is gone (the slot is wiped below)
++        org.telegram.ui.Aurora.AuroraViewOnly.release(currentAccount);
+         MessagesController.getInstance(currentAccount).cleanup();
+         ConnectionsManager.getInstance(currentAccount).setUserId(res.user.id);
+         UserConfig.getInstance(currentAccount).clearConfig();
+@@ -3095,7 +3097,8 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
+                 if (getParentActivity() instanceof LaunchActivity) {
+                     for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                         UserConfig userConfig = UserConfig.getInstance(a);
+-                        if (!userConfig.isClientActivated()) {
++                        if (!userConfig.isClientActivated() || org.telegram.ui.Aurora.AuroraViewOnly.isViewOnly(a)) {
++                            // a view-only account has no session: the same number may log in again, in another slot
+                             continue;
+                         }
+                         String userPhone = userConfig.getCurrentUser().phone;
+@@ -3644,7 +3647,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
+                 if (userId != 0 && getParentActivity() instanceof LaunchActivity) {
+                     for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                         UserConfig userConfig = UserConfig.getInstance(a);
+-                        if (!userConfig.isClientActivated()) {
++                        if (!userConfig.isClientActivated() || org.telegram.ui.Aurora.AuroraViewOnly.isViewOnly(a)) {
+                             continue;
+                         }
+                         if (userConfig.getClientUserId() == userId && ConnectionsManager.getInstance(a).isTestBackend() == testBackend) {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LogoutActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LogoutActivity.java
 index 89793ffdb..5e554ec1b 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/LogoutActivity.java
@@ -8219,7 +8892,7 @@ index 89793ffdb..5e554ec1b 100644
                      showDialog(limitReachedBottomSheet);
                  }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/MainTabsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/MainTabsActivity.java
-index ff1bbd63b..545ca6d31 100644
+index ff1bbd63b..4dd821bc5 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/MainTabsActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/MainTabsActivity.java
 @@ -173,6 +173,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
@@ -8259,6 +8932,15 @@ index ff1bbd63b..545ca6d31 100644
                      showDialog(new LimitReachedBottomSheet(this, getContext(), TYPE_ACCOUNTS, currentAccount, null));
                  }
              });
+@@ -791,7 +799,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+         final TextView textView = new TextView(getContext());
+         textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+         ThemeBind.textColor(textView, Theme.key_dialogTextBlack, getResourceProvider());
+-        textView.setText(UserObject.getUserName(user));
++        textView.setText(org.telegram.ui.Aurora.AuroraViewOnly.label(account, UserObject.getUserName(user)));
+         textView.setMaxLines(2);
+         textView.setEllipsize(TextUtils.TruncateAt.END);
+         btn.addView(textView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 13, 0, 14, 0));
 @@ -985,6 +993,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
      }
  
@@ -8422,6 +9104,19 @@ index 6c9019578..18d9dcaf5 100644
  
              case 11:
                  presentSettingFragment(new PremiumPreviewFragment("settings"));
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stories/DialogStoriesCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Stories/DialogStoriesCell.java
+index 81ccaa52a..b4ff40812 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/DialogStoriesCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Stories/DialogStoriesCell.java
+@@ -1299,7 +1299,7 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
+             hasOverlayText = true;
+             if (overlayTextId != textId) {
+                 overlayTextId = textId;
+-                String title = LocaleController.getString(titleOverlayText, textId);
++                String title = org.telegram.ui.Aurora.AuroraViewOnly.overlayText(titleOverlayText, textId);
+                 CharSequence textToSet = title;
+ //                if (!TextUtils.isEmpty(title)) {
+ //                    int index = TextUtils.indexOf(textToSet, "...");
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java
 index 3e0b6b5ba..fbfb04ed4 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java
