@@ -1651,6 +1651,18 @@ index 5e8a3a77a..3e42cc31b 100644
          SponsoredMessagesInfo info = sponsoredMessages.get(dialogId);
          if (info != null && (info.loading || Math.abs(SystemClock.elapsedRealtime() - info.loadTime) <= 5 * 60 * 1000)) {
              return info;
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java
+index fa83b58e6..6e1e71869 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationCenter.java
+@@ -393,6 +393,7 @@ public class NotificationCenter {
+     public static final int communityPendingRequestsUpdate = totalEvents++;
+     public static final int communitySwitchedCollapsed = totalEvents++;
+     public static final int aiChatStyleUpdated = totalEvents++; // [AI-ALWAYS] args: dialogId
++    public static final int auroraMarksChanged = totalEvents++; // Aurora: deleted messages were kept. args: channelId (Long, 0 for private chats and basic groups), message ids (ArrayList<Integer>)
+ 
+     public static boolean alreadyLogged;
+ 
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/PushListenerController.java b/TMessagesProj/src/main/java/org/telegram/messenger/PushListenerController.java
 index d63cdf50c..39fe3eab3 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/PushListenerController.java
@@ -1874,7 +1886,7 @@ index a09c4d4d7..f964dfd57 100644
              }
              AndroidUtilities.runOnUIThread(() -> {
 diff --git a/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java b/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
-index 56b762ca4..09d2c11ba 100644
+index 56b762ca4..f6a6328c2 100644
 --- a/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
 +++ b/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
 @@ -211,6 +211,11 @@ public class ConnectionsManager extends BaseController {
@@ -1889,16 +1901,24 @@ index 56b762ca4..09d2c11ba 100644
      public ConnectionsManager(int instance) {
          super(instance);
          connectionState = native_getConnectionState(currentAccount);
-@@ -273,7 +278,7 @@ public class ConnectionsManager extends BaseController {
+@@ -257,6 +262,7 @@ public class ConnectionsManager extends BaseController {
+         if (systemVersion.trim().length() == 0) {
+             systemVersion = "SDK Unknown";
+         }
++        deviceModel = org.telegram.ui.Aurora.AuroraSessions.deviceModel(deviceModel); // Aurora: the device name chosen in Settings -> Aurora
+         getUserConfig().loadConfig();
+         String pushString = getRegId();
+         String fingerprint = AndroidUtilities.getCertificateSHA256Fingerprint();
+@@ -273,7 +279,7 @@ public class ConnectionsManager extends BaseController {
          if (getUserConfig().getCurrentUser() != null) {
              userPremium = getUserConfig().getCurrentUser().premium;
          }
 -        init(SharedConfig.buildVersion(), TLRPC.LAYER, BuildVars.APP_ID, deviceModel, systemVersion, appVersion, langCode, systemLangCode, configPath, FileLog.getNetworkLogPath(), pushString, fingerprint, timezoneOffset, getUserConfig().getClientUserId(), userPremium, enablePushConnection);
-+        init(SharedConfig.buildVersion(), TLRPC.LAYER, BuildVars.APP_ID, deviceModel, systemVersion, appVersion, langCode, systemLangCode, configPath, FileLog.getNetworkLogPath(), pushString, fingerprint, timezoneOffset, org.telegram.ui.Aurora.AuroraViewOnly.nativeUserId(currentAccount, getUserConfig().getClientUserId()), userPremium, enablePushConnection);
++        init(org.telegram.ui.Aurora.AuroraSessions.initVersion(SharedConfig.buildVersion()), TLRPC.LAYER, BuildVars.APP_ID, deviceModel, systemVersion, appVersion, langCode, systemLangCode, configPath, FileLog.getNetworkLogPath(), pushString, fingerprint, timezoneOffset, org.telegram.ui.Aurora.AuroraViewOnly.nativeUserId(currentAccount, getUserConfig().getClientUserId()), userPremium, enablePushConnection);
      }
  
      private String getRegId() {
-@@ -421,6 +426,11 @@ public class ConnectionsManager extends BaseController {
+@@ -421,6 +427,11 @@ public class ConnectionsManager extends BaseController {
      }
  
      private void sendRequestInternal(TLObject object, RequestDelegate onComplete, RequestDelegateTimestamp onCompleteTimestamp, QuickAckDelegate onQuickAck, WriteToSocketDelegate onWriteToSocket, int flags, int datacenterId, int connectionType, boolean immediate, int requestToken) {
@@ -1910,7 +1930,7 @@ index 56b762ca4..09d2c11ba 100644
          if (BuildVars.LOGS_ENABLED) {
              FileLog.d("send request " + object + " with token = " + requestToken);
          }
-@@ -654,6 +664,10 @@ public class ConnectionsManager extends BaseController {
+@@ -654,6 +665,10 @@ public class ConnectionsManager extends BaseController {
      }
  
      public void setUserId(long id) {
@@ -1921,7 +1941,7 @@ index 56b762ca4..09d2c11ba 100644
          native_setUserId(currentAccount, id);
      }
  
-@@ -880,6 +894,10 @@ public class ConnectionsManager extends BaseController {
+@@ -880,6 +895,10 @@ public class ConnectionsManager extends BaseController {
          AndroidUtilities.runOnUIThread(() -> {
              AccountInstance accountInstance = AccountInstance.getInstance(currentAccount);
              if (accountInstance.getUserConfig().getClientUserId() != 0) {
@@ -2140,12 +2160,184 @@ index 000000000..431127da1
 +        return 0;
 +    }
 +}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraBadgeShape.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraBadgeShape.java
+new file mode 100644
+index 000000000..d0a25b932
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraBadgeShape.java
+@@ -0,0 +1,166 @@
++package org.telegram.ui.Aurora;
++
++import java.util.ArrayList;
++
++/**
++ * Geometry of the badge that marks a message which was deleted and kept: a small trash can and the word "deleted"
++ * on a faint red pill, in the line of the time.
++ * <p>
++ * Every size is a multiple of the size of the time text, so the badge looks the same at any screen density and
++ * font scale. There are no Android classes here: the numbers are tested on a plain JVM and the picture is drawn
++ * to a file, to look at it, with the same code that draws it in the chat ({@link AuroraDeletedBadge}).
++ */
++final class AuroraBadgeShape {
++
++    /** The size of the label relative to the size of the time text. */
++    static final float TEXT_SCALE = 0.86f;
++
++    /** The pill reaches this far above the baseline of the text and this far below it, in sizes of the label. */
++    static final float TOP = -0.96f;
++    static final float BOTTOM = 0.30f;
++
++    /** Space inside the pill, left and right of the content, in sizes of the label. */
++    static final float PAD_WITH_TEXT = 0.50f;
++    static final float PAD_ICON_ONLY = 0.42f;
++
++    /** Height of the trash can and the space between it and the label, in sizes of the label. */
++    static final float ICON_HEIGHT = 0.94f;
++    static final float GAP = 0.32f;
++
++    /** Free space between the pill and the time, in sizes of the time text. */
++    static final float MARGIN = 0.42f;
++
++    /** The pill is red, and it fades together with the time text: this much of the opacity of the text is used. */
++    static final float FILL_ALPHA = 0.30f;
++    static final int FILL_RGB = 0xFF3B30;
++
++    /** The trash can is drawn in this box, in its own units, with strokes this wide (round ends and corners). */
++    static final float ICON_W = 16f;
++    static final float ICON_H = 17.3f;
++    static final float STROKE = 1.9f;
++
++    private static final int CURVE_STEPS = 5;
++
++    /** The strokes of the trash can: each one is x0, y0, x1, y1 ... of a line, in the units of the icon box. */
++    static final float[][] STROKES = build();
++
++    private AuroraBadgeShape() {
++    }
++
++    /** The result of {@link #metrics}: where everything of the badge is, relative to the start of the badge and the baseline of the text. */
++    static final class Metrics {
++        final float badgeTextSize;
++        /** The pill, above (negative) and below (positive) the baseline. */
++        final float top;
++        final float bottom;
++        final float radius;
++        /** Space inside the pill, left and right. */
++        final float padX;
++        final float iconW;
++        final float iconH;
++        /** Between the trash can and the label; 0 when there is no label. */
++        final float gap;
++        /** 0 when there is no label. */
++        final float labelWidth;
++        final float pillWidth;
++        /** The pill and the free space after it: what the badge takes in the line of the time. */
++        final float totalWidth;
++
++        private Metrics(float badgeTextSize, float top, float bottom, float padX, float iconW, float iconH, float gap, float labelWidth, float pillWidth, float totalWidth) {
++            this.badgeTextSize = badgeTextSize;
++            this.top = top;
++            this.bottom = bottom;
++            this.radius = (bottom - top) / 2f;
++            this.padX = padX;
++            this.iconW = iconW;
++            this.iconH = iconH;
++            this.gap = gap;
++            this.labelWidth = labelWidth;
++            this.pillWidth = pillWidth;
++            this.totalWidth = totalWidth;
++        }
++    }
++
++    /** The size of the text of the label, for a time text of this size. */
++    static float badgeTextSize(float timeTextSize) {
++        return sane(timeTextSize) * TEXT_SCALE;
++    }
++
++    /**
++     * @param timeTextSize the size of the text of the time, in pixels
++     * @param labelWidth   how wide the label is when drawn at {@link #badgeTextSize}; 0 for the badge without a label
++     */
++    static Metrics metrics(float timeTextSize, float labelWidth) {
++        final float time = sane(timeTextSize);
++        final float size = time * TEXT_SCALE;
++        final float label = labelWidth > 0f ? labelWidth : 0f;
++        final boolean hasLabel = label > 0f;
++        final float pad = size * (hasLabel ? PAD_WITH_TEXT : PAD_ICON_ONLY);
++        final float iconH = size * ICON_HEIGHT;
++        final float iconW = iconH * ICON_W / ICON_H;
++        final float gap = hasLabel ? size * GAP : 0f;
++        final float pill = pad + iconW + gap + label + pad;
++        return new Metrics(size, size * TOP, size * BOTTOM, pad, iconW, iconH, gap, label, pill, pill + time * MARGIN);
++    }
++
++    /** A size that is not a positive number can only come from a broken paint; do not let it turn into NaN sizes. */
++    private static float sane(float size) {
++        return size > 0f && size < 1000f ? size : 12f;
++    }
++
++    private static float[][] build() {
++        final ArrayList<float[]> strokes = new ArrayList<>();
++        // the lid
++        strokes.add(new Pen().move(0f, 3f).line(16f, 3f).done());
++        // the handle on the lid
++        strokes.add(new Pen().move(5.5f, 3f).line(5.5f, 1.4f).curve(5.5f, 0f, 6.9f, 0f).line(9.1f, 0f)
++                .curve(10.5f, 0f, 10.5f, 1.4f).line(10.5f, 3f).done());
++        // the can: sides that lean in and a rounded bottom
++        strokes.add(new Pen().move(2f, 3f).line(2.95f, 15.6f).curve(3.05f, 17.3f, 4.75f, 17.3f).line(11.25f, 17.3f)
++                .curve(12.95f, 17.3f, 13.05f, 15.6f).line(14f, 3f).done());
++        // two lines on the can
++        strokes.add(new Pen().move(6f, 7f).line(6f, 13.5f).done());
++        strokes.add(new Pen().move(10f, 7f).line(10f, 13.5f).done());
++        return strokes.toArray(new float[0][]);
++    }
++
++    /** A pen that writes the points of a line; curves are cut into short straight pieces. */
++    private static final class Pen {
++        private final ArrayList<Float> points = new ArrayList<>();
++        private float x;
++        private float y;
++
++        Pen move(float toX, float toY) {
++            points.add(toX);
++            points.add(toY);
++            x = toX;
++            y = toY;
++            return this;
++        }
++
++        Pen line(float toX, float toY) {
++            return move(toX, toY);
++        }
++
++        /** A quadratic curve from the current point, with one control point. */
++        Pen curve(float controlX, float controlY, float toX, float toY) {
++            for (int i = 1; i <= CURVE_STEPS; i++) {
++                final float t = i / (float) CURVE_STEPS;
++                final float u = 1f - t;
++                points.add(u * u * x + 2f * u * t * controlX + t * t * toX);
++                points.add(u * u * y + 2f * u * t * controlY + t * t * toY);
++            }
++            x = toX;
++            y = toY;
++            return this;
++        }
++
++        float[] done() {
++            final float[] result = new float[points.size()];
++            for (int i = 0; i < result.length; i++) {
++                result[i] = points.get(i);
++            }
++            return result;
++        }
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
 new file mode 100644
-index 000000000..7f72142b6
+index 000000000..3dff08224
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,379 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.content.Context;
@@ -2186,8 +2378,19 @@ index 000000000..7f72142b6
 +    public static final String AMOLED = "amoled_black";
 +    public static final String FANCY_TEXT = "fancy_text";
 +    public static final String VIEW_ONLY = "view_only_session";
++    public static final String SESSION_LABEL = "session_label";
 +
 +    private static final String STICKER_PERCENT = "sticker_percent";
++    private static final String DELETED_STYLE = "deleted_style";
++    private static final String DEVICE_NAME = "device_name";
++
++    /** The looks of a kept deleted message (see AuroraDeleted): a badge in the line of the time and/or a tint over the bubble. */
++    public static final int DELETED_BADGE_TINT = 0;
++    public static final int DELETED_BADGE = 1;
++    public static final int DELETED_ICON = 2;
++    public static final int DELETED_TINT = 3;
++    public static final int DELETED_STYLE_COUNT = 4;
++    public static final int DELETED_STYLE_DEFAULT = DELETED_BADGE_TINT;
 +
 +    /** The sizes offered in the settings, in percent of the size Telegram uses. */
 +    public static final int[] STICKER_PRESETS = {50, 75, 100, 125, 150};
@@ -2441,6 +2644,58 @@ index 000000000..7f72142b6
 +        return stickerPercent() / 100f;
 +    }
 +
++    /** Keeps a stored value inside the looks that exist, so a damaged value never hides the mark. */
++    static int clampDeletedStyle(int style) {
++        return style >= 0 && style < DELETED_STYLE_COUNT ? style : DELETED_STYLE_DEFAULT;
++    }
++
++    /** How a kept deleted message is marked: one of the DELETED_* values. Whether messages are kept is {@link #keepDeleted()}. */
++    public static int deletedStyle() {
++        try {
++            return clampDeletedStyle(prefs().getInt(DELETED_STYLE, DELETED_STYLE_DEFAULT));
++        } catch (Throwable ignore) {
++            return DELETED_STYLE_DEFAULT;
++        }
++    }
++
++    public static void setDeletedStyle(int style) {
++        try {
++            prefs().edit().putInt(DELETED_STYLE, clampDeletedStyle(style)).apply();
++        } catch (Throwable ignore) {
++        }
++    }
++
++    /**
++     * Show "Aurora" instead of the title of the api_id (the "App title" at my.telegram.org) in the list of sessions, for
++     * the sessions made by this app. It is ON: the person asked for exactly this and it only changes a line of text on
++     * this phone. If the preferences cannot be read the name from the server is shown.
++     */
++    public static boolean sessionLabel() {
++        try {
++            return prefs().getBoolean(SESSION_LABEL, true);
++        } catch (Throwable ignore) {
++            return false;
++        }
++    }
++
++    /** The raw device name chosen for the list of sessions, "" when none; use {@link AuroraSessions#deviceName()}, which cleans it. */
++    static String deviceName() {
++        try {
++            final String name = prefs().getString(DEVICE_NAME, "");
++            return name == null ? "" : name;
++        } catch (Throwable ignore) {
++            return "";
++        }
++    }
++
++    /** Written at once (not in the background): the app is usually restarted right after this, and the name is read when it starts. */
++    static void setDeviceName(String name) {
++        try {
++            prefs().edit().putString(DEVICE_NAME, name == null ? "" : name).commit();
++        } catch (Throwable ignore) {
++        }
++    }
++
 +    /** True when every part of the ghost mode is on. */
 +    public static boolean ghostAll() {
 +        return noReadReceipts() && noTyping() && hideOnline() && noStoryViews();
@@ -2556,30 +2811,40 @@ index 000000000..0116ff2b1
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeleted.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeleted.java
 new file mode 100644
-index 000000000..3eec7578e
+index 000000000..2dd5f9aa4
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeleted.java
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,168 @@
 +package org.telegram.ui.Aurora;
 +
 +import org.telegram.messenger.ApplicationLoader;
 +import org.telegram.messenger.MessageObject;
++import org.telegram.messenger.NotificationCenter;
++import org.telegram.ui.Aurora.AuroraText.T;
 +
 +import java.io.File;
 +import java.util.ArrayList;
 +import java.util.List;
++import java.util.concurrent.atomic.AtomicInteger;
 +
 +/**
 + * "Keep deleted messages": when the server says that messages were deleted, the app ignores it and only
-+ * remembers their ids, so the chat can show a small mark next to the time.
++ * remembers their ids, so the chat can mark them: a badge (a trash can and the word "deleted") in the line of the
++ * time and a faint red tint over the bubble. The person chooses the look in the settings, see {@link AuroraConfig#deletedStyle()}.
 + * <p>
 + * Ids of private chats and basic groups are one sequence per account, so they are stored with channel id 0;
 + * channels and supergroups have their own sequences and are stored with the channel id.
 + */
 +public final class AuroraDeleted {
 +
-+    /** Shown before the time of a kept message. */
++    /** The badge as text: only for code that estimates how wide the line of the time will be, see {@link #plainLabel()}. */
 +    public static final String LABEL = "🗑 ";
++
++    /** The wash over the bubble of a kept message: the red of the badge at about a fifth of its strength. */
++    public static final int TINT_COLOR = 0x30FF3B30;
++
++    /** Changes whenever the marks or the look change, so that a cell which remembers what it draws can tell. */
++    private static final AtomicInteger VERSION = new AtomicInteger();
 +
 +    private static final String FILE_NAME = "aurora_deleted.txt";
 +    private static final int MAX_MARKS = 100_000;
@@ -2625,10 +2890,69 @@ index 000000000..3eec7578e
 +                }
 +            }
 +            store().addAll(keys);
++            changed();
++            announce(account, channelId, ids);
 +            return true;
 +        } catch (Throwable t) {
 +            return false; // if anything is wrong, delete as usual
 +        }
++    }
++
++    /** Tells the open chats, so that they show the mark at once and not when they are opened again. */
++    private static void announce(int account, long channelId, List<Integer> ids) {
++        try {
++            final ArrayList<Integer> shown = new ArrayList<>(ids);
++            NotificationCenter.getInstance(account).postNotificationNameOnUIThread(NotificationCenter.auroraMarksChanged, channelId, shown);
++        } catch (Throwable ignore) {
++            // the marks are saved: they show when the chat is opened again
++        }
++    }
++
++    public static int version() {
++        return VERSION.get();
++    }
++
++    static void changed() {
++        VERSION.incrementAndGet();
++    }
++
++    /** The look of the mark: one of the AuroraConfig.DELETED_* values. */
++    public static int style() {
++        return AuroraConfig.deletedStyle();
++    }
++
++    public static void setStyle(int style) {
++        AuroraConfig.setDeletedStyle(style);
++        changed();
++    }
++
++    /** The look has the badge in the line of the time. */
++    static boolean hasBadge(int style) {
++        return style != AuroraConfig.DELETED_TINT;
++    }
++
++    /** The badge has the word "deleted" next to the trash can. */
++    static boolean hasText(int style) {
++        return style == AuroraConfig.DELETED_BADGE_TINT || style == AuroraConfig.DELETED_BADGE;
++    }
++
++    /** The look tints the bubble. */
++    static boolean hasTint(int style) {
++        return style == AuroraConfig.DELETED_BADGE_TINT || style == AuroraConfig.DELETED_TINT;
++    }
++
++    /** The badge as text, in front of the time: only for code that estimates the width of the line of the time. */
++    public static String plainLabel() {
++        final int style = style();
++        if (!hasBadge(style)) {
++            return "";
++        }
++        return hasText(style) ? LABEL + AuroraText.t(T.DELETED_WORD) + " " : LABEL;
++    }
++
++    /** True when the bubble of this message has to be tinted: it was deleted and kept, and the look has the tint. */
++    public static boolean tinted(MessageObject message) {
++        return hasTint(style()) && isMarked(message);
 +    }
 +
 +    public static boolean isMarked(MessageObject message) {
@@ -2655,6 +2979,160 @@ index 000000000..3eec7578e
 +        try {
 +            store().clear();
 +        } catch (Throwable ignore) {
++        }
++        changed();
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeletedBadge.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeletedBadge.java
+new file mode 100644
+index 000000000..7c23061d0
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeletedBadge.java
+@@ -0,0 +1,147 @@
++package org.telegram.ui.Aurora;
++
++import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.Paint;
++import android.graphics.Path;
++import android.graphics.RectF;
++import android.text.SpannableStringBuilder;
++import android.text.Spanned;
++import android.text.TextPaint;
++import android.text.style.ReplacementSpan;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.ui.Aurora.AuroraText.T;
++
++/**
++ * The badge in front of the time of a message that was deleted and kept: a faint red pill with a trash can and,
++ * in most looks, the word "deleted". It is a span of the line of the time, so it is drawn wherever the time is
++ * drawn (in the bubble, over a photo, next to a sticker) and fades together with the time. The numbers are in
++ * {@link AuroraBadgeShape}.
++ * <p>
++ * The span stands for one space. {@code Paint.measureText} does not know how wide a span is, so the code that
++ * measures the time adds {@link #extraWidth} to the width it got.
++ */
++public final class AuroraDeletedBadge extends ReplacementSpan {
++
++    /** The character the span stands for in the text. */
++    static final String PLACEHOLDER = " ";
++
++    /** The word in the badge, or null for the badge with the trash can only. */
++    private final String label;
++    private final TextPaint textPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final RectF rect = new RectF();
++    private final Path path = new Path();
++    private float measuredFor = -1f;
++    private AuroraBadgeShape.Metrics metrics;
++
++    private AuroraDeletedBadge(String label) {
++        this.label = label;
++    }
++
++    /**
++     * The line of the time with the badge in front of the time.
++     *
++     * @param line  what is drawn as the time; it contains {@code time}
++     * @param time  the time itself, for example "12:34"
++     * @param style one of the looks of {@link AuroraConfig#deletedStyle()}
++     * @return {@code line} itself when the look has no badge or there is no time to put it before
++     */
++    public static CharSequence decorate(CharSequence line, String time, int style) {
++        if (line == null || time == null || time.isEmpty() || !AuroraDeleted.hasBadge(style)) {
++            return line;
++        }
++        final int at = line.toString().indexOf(time);
++        if (at < 0) {
++            return line;
++        }
++        final SpannableStringBuilder builder = new SpannableStringBuilder(line);
++        builder.insert(at, PLACEHOLDER);
++        builder.setSpan(new AuroraDeletedBadge(AuroraDeleted.hasText(style) ? AuroraText.t(T.DELETED_WORD) : null),
++                at, at + PLACEHOLDER.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
++        return builder;
++    }
++
++    /**
++     * How much wider than the characters they stand for the badges in {@code text} are, in pixels.
++     * 0 when there is no badge.
++     */
++    public static int extraWidth(CharSequence text, Paint timePaint) {
++        if (!(text instanceof Spanned) || timePaint == null) {
++            return 0;
++        }
++        final Spanned spanned = (Spanned) text;
++        final AuroraDeletedBadge[] badges = spanned.getSpans(0, spanned.length(), AuroraDeletedBadge.class);
++        if (badges == null || badges.length == 0) {
++            return 0;
++        }
++        final int placeholder = (int) Math.floor(timePaint.measureText(PLACEHOLDER));
++        int extra = 0;
++        for (AuroraDeletedBadge badge : badges) {
++            extra += Math.max(0, badge.width(timePaint) - placeholder);
++        }
++        return extra;
++    }
++
++    private AuroraBadgeShape.Metrics metrics(Paint timePaint) {
++        final float size = timePaint.getTextSize();
++        if (metrics == null || measuredFor != size) {
++            textPaint.setTypeface(AndroidUtilities.bold());
++            textPaint.setTextSize(AuroraBadgeShape.badgeTextSize(size));
++            metrics = AuroraBadgeShape.metrics(size, label == null ? 0f : textPaint.measureText(label));
++            measuredFor = size;
++        }
++        return metrics;
++    }
++
++    /** What the badge takes in the line of the time, in pixels. */
++    int width(Paint timePaint) {
++        return (int) Math.ceil(metrics(timePaint).totalWidth);
++    }
++
++    @Override
++    public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
++        return width(paint);
++    }
++
++    @Override
++    public void draw(Canvas canvas, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint paint) {
++        final int color = paint.getColor();
++        final int alpha = Color.alpha(color);
++        if (alpha == 0) {
++            return;
++        }
++        final AuroraBadgeShape.Metrics m = metrics(paint);
++
++        // the pill
++        rect.set(x, y + m.top, x + m.pillWidth, y + m.bottom);
++        fillPaint.setColor((Math.round(alpha * AuroraBadgeShape.FILL_ALPHA) << 24) | AuroraBadgeShape.FILL_RGB);
++        canvas.drawRoundRect(rect, m.radius, m.radius, fillPaint);
++
++        // the trash can, in the color of the time
++        final float scale = m.iconH / AuroraBadgeShape.ICON_H;
++        final float iconX = x + m.padX;
++        final float iconY = y + (m.top + m.bottom) / 2f - m.iconH / 2f;
++        path.rewind();
++        for (float[] stroke : AuroraBadgeShape.STROKES) {
++            path.moveTo(iconX + stroke[0] * scale, iconY + stroke[1] * scale);
++            for (int i = 2; i + 1 < stroke.length; i += 2) {
++                path.lineTo(iconX + stroke[i] * scale, iconY + stroke[i + 1] * scale);
++            }
++        }
++        linePaint.setStyle(Paint.Style.STROKE);
++        linePaint.setStrokeCap(Paint.Cap.ROUND);
++        linePaint.setStrokeJoin(Paint.Join.ROUND);
++        linePaint.setStrokeWidth(AuroraBadgeShape.STROKE * scale);
++        linePaint.setColor(color);
++        canvas.drawPath(path, linePaint);
++
++        // the word
++        if (label != null) {
++            textPaint.setColor(color);
++            canvas.drawText(label, iconX + m.iconW + m.gap, y, textPaint);
 +        }
 +    }
 +}
@@ -4580,23 +5058,183 @@ index 000000000..b461ca62d
 +        return mine ? ownPhone(formatted) : formatted;
 +    }
 +}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSessions.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSessions.java
+new file mode 100644
+index 000000000..a1462893e
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSessions.java
+@@ -0,0 +1,141 @@
++package org.telegram.ui.Aurora;
++
++import java.nio.charset.StandardCharsets;
++import java.util.zip.CRC32;
++
++/**
++ * How this app is named in the list of sessions (Settings -> Devices) of the account.
++ * <p>
++ * The server builds that list from two things only: the device model that the app reports in initConnection, and the
++ * title of the api_id (the "App title" at my.telegram.org). Telegram has no call that renames a session. So:
++ * <ul>
++ * <li>the device name chosen in Settings -> Aurora is the device model the app reports; it reaches the server after the
++ * app is restarted, and then every device of the person sees it ({@link #deviceModel}, {@link #initVersion});</li>
++ * <li>the name of the app ("Aurora" instead of the title of the api_id) is replaced only when the list is drawn on this
++ * phone, for the sessions of this very app ({@link #appName}); other devices still show the title of the api_id.</li>
++ * </ul>
++ * Everything here is called while the connection to the server is being set up and while list rows are drawn, so nothing
++ * throws: when the preferences cannot be read the usual values are used.
++ */
++public final class AuroraSessions {
++
++    /** The name that stands for this app in the list of sessions. */
++    public static final String APP_LABEL = "Aurora";
++
++    /** The longest device name, in UTF-16 characters (the server shows it in one line of the list). */
++    public static final int NAME_MAX = 40;
++
++    private AuroraSessions() {
++    }
++
++    private static boolean isSeparator(int cp) {
++        if (Character.isWhitespace(cp) || Character.isISOControl(cp)) {
++            return true;
++        }
++        final int type = Character.getType(cp);
++        return type == Character.SPACE_SEPARATOR || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR;
++    }
++
++    /**
++     * A device name the way it is stored and sent: line breaks, tabs, control characters and runs of spaces become one
++     * space, the ends are trimmed, a broken half of a surrogate pair is dropped, and it is cut to {@link #NAME_MAX}
++     * characters without splitting an emoji. Empty when nothing is left, or when only invisible characters are left
++     * (the model of the phone is used then).
++     */
++    public static String cleanName(CharSequence raw) {
++        if (raw == null) {
++            return "";
++        }
++        final String text = raw.toString();
++        final StringBuilder out = new StringBuilder(Math.min(text.length(), NAME_MAX) + 2);
++        boolean pendingSpace = false;
++        boolean visible = false;
++        int i = 0;
++        while (i < text.length()) {
++            final int cp = text.codePointAt(i);
++            i += Character.charCount(cp);
++            if (cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE) {
++                continue;
++            }
++            if (isSeparator(cp)) {
++                pendingSpace = out.length() > 0;
++                continue;
++            }
++            final int need = Character.charCount(cp) + (pendingSpace ? 1 : 0);
++            if (out.length() + need > NAME_MAX) {
++                break;
++            }
++            if (pendingSpace) {
++                out.append(' ');
++                pendingSpace = false;
++            }
++            out.appendCodePoint(cp);
++            if (Character.getType(cp) != Character.FORMAT) {
++                visible = true;
++            }
++        }
++        return visible ? out.toString() : "";
++    }
++
++    /** The device name the person chose, or "" when none is set. */
++    public static String deviceName() {
++        try {
++            return cleanName(AuroraConfig.deviceName());
++        } catch (Throwable ignore) {
++            return "";
++        }
++    }
++
++    /** Saves the device name (cleaned, see {@link #cleanName}); "" or blank text goes back to the model of the phone. Returns what was saved. */
++    public static String setDeviceName(CharSequence raw) {
++        final String name = cleanName(raw);
++        AuroraConfig.setDeviceName(name);
++        return name;
++    }
++
++    /** What the app reports as its device model: the chosen name, or {@code systemModel} when none is set. */
++    public static String deviceModel(String systemModel) {
++        final String name = deviceName();
++        return name.isEmpty() ? systemModel : name;
++    }
++
++    /**
++     * The number the connection layer compares with the one it used the last time it sent initConnection: when it
++     * differs, initConnection is sent again, and that is the only way the server learns a new device model (the model
++     * is not part of any other check). With no device name this is the build number as it always was; with one, the
++     * build number mixed with a checksum of the name, so a new, changed or removed name is sent once and then
++     * remembered like any other value. The number is used for nothing else: the server never sees it.
++     */
++    public static int initVersion(int buildVersion) {
++        try {
++            final String name = deviceName();
++            if (name.isEmpty()) {
++                return buildVersion;
++            }
++            final CRC32 crc = new CRC32();
++            crc.update(name.getBytes(StandardCharsets.UTF_8));
++            int salt = (int) crc.getValue();
++            if (salt == 0) {
++                salt = 1;
++            }
++            return buildVersion ^ salt;
++        } catch (Throwable ignore) {
++            return buildVersion;
++        }
++    }
++
++    /**
++     * The name of the app for a row of the list of sessions: "Aurora" for a session that was made by this app (its
++     * api_id is ours), the name from the server for every other app. {@code ownApiId} is the api_id this app was built
++     * with. Only what is drawn changes; the icons and the other checks still use the name from the server.
++     */
++    public static String appName(int sessionApiId, int ownApiId, String serverName) {
++        try {
++            if (sessionApiId != 0 && sessionApiId == ownApiId && AuroraConfig.sessionLabel()) {
++                return APP_LABEL;
++            }
++        } catch (Throwable ignore) {
++        }
++        return serverName;
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
 new file mode 100644
-index 000000000..931cad497
+index 000000000..d4d7b70eb
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,582 @@
 +package org.telegram.ui.Aurora;
++
++import static org.telegram.messenger.AndroidUtilities.dp;
 +
 +import android.app.Activity;
 +import android.content.Context;
 +import android.content.Intent;
++import android.text.InputFilter;
++import android.text.InputType;
++import android.util.TypedValue;
 +import android.view.View;
++import android.view.inputmethod.EditorInfo;
++import android.widget.LinearLayout;
++import android.widget.TextView;
 +
++import org.telegram.messenger.AndroidUtilities;
 +import org.telegram.messenger.FileLog;
 +import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.ActionBar.Theme;
++import org.telegram.ui.ActionBar.ThemeBind;
 +import org.telegram.ui.Aurora.AuroraText.T;
 +import org.telegram.ui.Components.BulletinFactory;
++import org.telegram.ui.Components.EditTextBoldCursor;
++import org.telegram.ui.Components.LayoutHelper;
 +import org.telegram.ui.Components.RecyclerListView;
 +import org.telegram.ui.Components.UItem;
 +import org.telegram.ui.Components.UniversalAdapter;
@@ -4608,7 +5246,8 @@ index 000000000..931cad497
 +
 +/**
 + * Settings → Aurora: chat translation with Gemini, convenience switches, chat and files, look and privacy,
-+ * ghost mode, hiding ads, keeping deleted messages, the history of edits and the view-only mode.
++ * ghost mode, hiding ads, keeping deleted messages, the history of edits, the view-only mode and the name of this
++ * device in the list of sessions.
 + * Every switch is off until the person turns it on (the view-only switch is the one exception: it only protects
 + * the data, so it starts on); the risky ones ask to confirm the risk once,
 + * and translation asks for a Gemini key and for consent to send text to Google.
@@ -4641,6 +5280,9 @@ index 000000000..931cad497
 +    private static final int ID_FANCY_TEXT = 24;
 +    private static final int ID_VIEW_ONLY = 25;
 +    private static final int ID_MAX_ACCOUNTS = 26;
++    private static final int ID_DELETED_STYLE = 27;
++    private static final int ID_DEVICE_NAME = 28;
++    private static final int ID_SESSION_LABEL = 29;
 +
 +    @Override
 +    protected boolean useSimpleActionBar() {
@@ -4717,6 +5359,7 @@ index 000000000..931cad497
 +
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_DELETED)));
 +        items.add(UItem.asCheck(ID_KEEP, AuroraText.t(T.KEEP_DELETED)).setChecked(AuroraConfig.keepDeleted()));
++        items.add(UItem.asButton(ID_DELETED_STYLE, AuroraText.t(T.DELETED_STYLE), deletedStyleLabel(AuroraConfig.deletedStyle())));
 +        items.add(UItem.asCheck(ID_EDIT_HISTORY, AuroraText.t(T.EDIT_HISTORY)).setChecked(AuroraConfig.editHistory()));
 +        final int marks = AuroraDeleted.count();
 +        if (marks > 0) {
@@ -4731,6 +5374,11 @@ index 000000000..931cad497
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_SESSION)));
 +        items.add(UItem.asCheck(ID_VIEW_ONLY, AuroraText.t(T.VIEW_ONLY)).setChecked(AuroraConfig.viewOnlyMode()));
 +        items.add(UItem.asShadow(AuroraText.t(T.VIEW_ONLY_INFO)));
++
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_DEVICE)));
++        items.add(UItem.asButton(ID_DEVICE_NAME, AuroraText.t(T.DEVICE_NAME), deviceNameLabel()));
++        items.add(UItem.asCheck(ID_SESSION_LABEL, AuroraText.t(T.SESSION_LABEL)).setChecked(AuroraConfig.sessionLabel()));
++        items.add(UItem.asShadow(AuroraText.t(T.DEVICE_INFO)));
 +    }
 +
 +    @Override
@@ -4805,6 +5453,15 @@ index 000000000..931cad497
 +            case ID_STICKER_SIZE:
 +                chooseStickerSize();
 +                break;
++            case ID_DELETED_STYLE:
++                chooseDeletedStyle();
++                break;
++            case ID_DEVICE_NAME:
++                showDeviceNameDialog();
++                break;
++            case ID_SESSION_LABEL:
++                flip(AuroraConfig.SESSION_LABEL);
++                break;
 +            case ID_EDIT_HISTORY:
 +                toggle(AuroraConfig.EDIT_HISTORY);
 +                break;
@@ -4872,6 +5529,8 @@ index 000000000..931cad497
 +                return AuroraConfig.fancyText();
 +            case AuroraConfig.VIEW_ONLY:
 +                return AuroraConfig.viewOnlyMode();
++            case AuroraConfig.SESSION_LABEL:
++                return AuroraConfig.sessionLabel();
 +            default:
 +                return false;
 +        }
@@ -4881,13 +5540,18 @@ index 000000000..931cad497
 +    private void toggleOnRestart(String key) {
 +        AuroraConfig.setNow(key, !isOn(key));
 +        listView.adapter.update(true);
++        askRestart(AuroraText.t(T.RESTART_TEXT));
++    }
++
++    /** "Restart now / later" with the given explanation. */
++    private void askRestart(String text) {
 +        final Context context = getParentActivity();
 +        if (context == null) {
 +            return;
 +        }
 +        final AlertDialog.Builder builder = new AlertDialog.Builder(context, getResourceProvider());
 +        builder.setTitle(AuroraText.t(T.RESTART_TITLE));
-+        builder.setMessage(AuroraText.t(T.RESTART_TEXT));
++        builder.setMessage(text);
 +        builder.setPositiveButton(AuroraText.t(T.RESTART_NOW), (dialog, which) -> restartApp());
 +        builder.setNegativeButton(AuroraText.t(T.RESTART_LATER), null);
 +        showDialog(builder.create());
@@ -4936,6 +5600,120 @@ index 000000000..931cad497
 +        });
 +        builder.setNegativeButton(AuroraText.t(T.CANCEL), null);
 +        showDialog(builder.create());
++    }
++
++    private static String deletedStyleLabel(int style) {
++        switch (style) {
++            case AuroraConfig.DELETED_BADGE:
++                return AuroraText.t(T.STYLE_BADGE);
++            case AuroraConfig.DELETED_ICON:
++                return AuroraText.t(T.STYLE_ICON);
++            case AuroraConfig.DELETED_TINT:
++                return AuroraText.t(T.STYLE_TINT);
++            default:
++                return AuroraText.t(T.STYLE_BADGE_TINT);
++        }
++    }
++
++    /** The looks of a kept deleted message; the one in use has a check mark. */
++    private void chooseDeletedStyle() {
++        final Context context = getParentActivity();
++        if (context == null) {
++            return;
++        }
++        final int current = AuroraConfig.deletedStyle();
++        final CharSequence[] labels = new CharSequence[AuroraConfig.DELETED_STYLE_COUNT];
++        for (int i = 0; i < labels.length; i++) {
++            labels[i] = (i == current ? "\u2713  " : "") + deletedStyleLabel(i);
++        }
++        final AlertDialog.Builder builder = new AlertDialog.Builder(context, getResourceProvider());
++        builder.setTitle(AuroraText.t(T.DELETED_STYLE));
++        builder.setItems(labels, (dialog, which) -> {
++            if (which >= 0 && which < AuroraConfig.DELETED_STYLE_COUNT) {
++                AuroraDeleted.setStyle(which);
++                listView.adapter.update(true);
++            }
++        });
++        builder.setNegativeButton(AuroraText.t(T.CANCEL), null);
++        showDialog(builder.create());
++    }
++
++    /** The name chosen for this device, or "Default" when the model of the phone is used. */
++    private static String deviceNameLabel() {
++        final String name = AuroraSessions.deviceName();
++        return name.isEmpty() ? AuroraText.t(T.DEVICE_NAME_DEFAULT) : name;
++    }
++
++    /** One line for the name of this device as the list of sessions shows it; an empty line (or "Reset") goes back to the default. */
++    private void showDeviceNameDialog() {
++        final Context context = getParentActivity();
++        if (context == null) {
++            return;
++        }
++        final AlertDialog.Builder builder = new AlertDialog.Builder(context, getResourceProvider());
++        builder.setTitle(AuroraText.t(T.DEVICE_NAME));
++
++        final LinearLayout container = new LinearLayout(context);
++        container.setOrientation(LinearLayout.VERTICAL);
++
++        final TextView messageView = new TextView(context);
++        messageView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
++        messageView.setText(AuroraText.t(T.DEVICE_NAME_PROMPT));
++        ThemeBind.textColor(messageView, Theme.key_dialogTextBlack, getResourceProvider());
++        container.addView(messageView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 24, 5, 24, 12));
++
++        final EditTextBoldCursor editText = new EditTextBoldCursor(context) {
++            @Override
++            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(dp(36), MeasureSpec.EXACTLY));
++            }
++        };
++        editText.setInputType(InputType.TYPE_CLASS_TEXT);
++        editText.setFilters(new InputFilter[]{new InputFilter.LengthFilter(AuroraSessions.NAME_MAX)});
++        editText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
++        editText.setSingleLine(true);
++        editText.setFocusable(true);
++        ThemeBind.textColor(editText, Theme.key_dialogTextBlack, getResourceProvider());
++        ThemeBind.editHintColor(editText, Theme.key_groupcreate_hintText, getResourceProvider());
++        ThemeBind.cursorColor(editText, Theme.key_chat_messagePanelCursor);
++        editText.setHintText(AuroraText.t(T.DEVICE_NAME_HINT));
++        ThemeBind.lineColors(editText, Theme.key_windowBackgroundWhiteInputField, Theme.key_windowBackgroundWhiteInputFieldActivated, Theme.key_text_RedRegular, getResourceProvider());
++        editText.setImeOptions(EditorInfo.IME_ACTION_DONE);
++        editText.setBackgroundDrawable(null);
++        editText.setText(AuroraSessions.deviceName());
++        container.addView(editText, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 36, 24, 0, 24, 0));
++
++        builder.setView(container);
++        builder.setWidth(dp(292));
++        builder.setPositiveButton(AuroraText.t(T.SAVE), (dialog, which) -> saveDeviceName(editText.getText()));
++        builder.setNeutralButton(AuroraText.t(T.DEVICE_RESET), (dialog, which) -> saveDeviceName(""));
++        builder.setNegativeButton(AuroraText.t(T.CANCEL), null);
++
++        final AlertDialog dialog = builder.create();
++        editText.setOnEditorActionListener((v, actionId, event) -> {
++            if (actionId == EditorInfo.IME_ACTION_DONE) {
++                dialog.dismiss();
++                saveDeviceName(editText.getText());
++                return true;
++            }
++            return false;
++        });
++        dialog.setOnShowListener(d -> {
++            editText.requestFocus();
++            AndroidUtilities.showKeyboard(editText);
++        });
++        showDialog(dialog, d -> AndroidUtilities.hideKeyboard(editText));
++        editText.setSelection(editText.getText().length());
++    }
++
++    /** Saves the name at once; the server learns it when the app is restarted, so that is offered when the name changed. */
++    private void saveDeviceName(CharSequence raw) {
++        final String before = AuroraSessions.deviceName();
++        final String after = AuroraSessions.setDeviceName(raw);
++        listView.adapter.update(true);
++        if (!after.equals(before)) {
++            askRestart(AuroraText.t(T.DEVICE_RESTART_TEXT));
++        }
 +    }
 +
 +    private void toggle(String key) {
@@ -5017,10 +5795,10 @@ index 000000000..931cad497
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
 new file mode 100644
-index 000000000..93e72fcac
+index 000000000..5071bc184
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,303 @@
 +package org.telegram.ui.Aurora;
 +
 +import org.telegram.messenger.LocaleController;
@@ -5057,16 +5835,24 @@ index 000000000..93e72fcac
 +
 +        HEADER_DELETED("Видалені й змінені повідомлення", "Deleted and edited messages"),
 +        KEEP_DELETED("Зберігати видалені", "Keep deleted messages"),
-+        KEEP_INFO("Якщо співрозмовник чи адміністратор видалить повідомлення, воно залишиться у вас, а біля часу з’явиться позначка 🗑 "
-+                + "(після повторного відкриття чату). Повідомлення, видалені до вмикання, повернути неможливо. "
++        KEEP_INFO("Якщо співрозмовник чи адміністратор видалить повідомлення, воно залишиться у вас: біля часу з’явиться значок 🗑 «видалено», "
++                + "а бульбашку буде підсвічено (вигляд можна змінити вище). Позначка з’являється одразу, навіть коли чат відкрито. "
++                + "Повідомлення, видалені до вмикання, повернути неможливо. "
 +                + "«Історія змін» запам’ятовує старий текст повідомлень, які потім змінили (лише ті зміни, що надійшли після вмикання; "
 +                + "чати з ботами пропускаються): у меню довгого натискання з’являється «Історія змін». Усе зберігається тільки на цьому пристрої.",
-+                "If the other person or an admin deletes a message, it stays on your side with a 🗑 mark next to the time "
-+                        + "(after the chat is opened again). Messages deleted before you turned this on can't be brought back. "
++                "If the other person or an admin deletes a message, it stays on your side: a 🗑 \"deleted\" badge appears next to the time "
++                        + "and the bubble is highlighted (you can change the look above). The mark appears at once, even while the chat is open. "
++                        + "Messages deleted before you turned this on can't be brought back. "
 +                        + "\"Edit history\" remembers the old text of messages that are edited later (only edits that arrive after you turn it on; "
 +                        + "chats with bots are skipped): \"Edit history\" appears in the long-press menu. Everything is kept only on this device."),
 +        CLEAR_MARKS("Скинути позначки 🗑", "Reset 🗑 marks"),
 +        MARKS_CLEARED("Позначки скинуто", "Marks reset"),
++        DELETED_STYLE("Вигляд позначки", "Look of the mark"),
++        STYLE_BADGE_TINT("Значок і підсвітка", "Badge and highlight"),
++        STYLE_BADGE("Лише значок", "Badge only"),
++        STYLE_ICON("Лише іконка", "Icon only"),
++        STYLE_TINT("Лише підсвітка", "Highlight only"),
++        DELETED_WORD("видалено", "deleted"),
 +        EDIT_HISTORY("Історія змін повідомлень", "Message edit history"),
 +        CLEAR_EDITS("Стерти історію змін", "Erase edit history"),
 +        EDITS_CLEARED("Історію змін стерто", "Edit history erased"),
@@ -5211,6 +5997,30 @@ index 000000000..93e72fcac
 +                "There is no room for another account. Log out of one of the accounts first, or turn on "
 +                        + "\"Up to 5 accounts without Premium\" or \"Up to 20 accounts\" in the Aurora settings."),
 +        VIEW_ONLY_TAG("лише перегляд", "view only"),
++
++        HEADER_DEVICE("Назва в сеансах", "Name in sessions"),
++        DEVICE_NAME("Назва пристрою", "Device name"),
++        DEVICE_NAME_DEFAULT("Стандартна", "Default"),
++        DEVICE_NAME_HINT("Наприклад: Мій Aurora", "For example: My Aurora"),
++        DEVICE_NAME_PROMPT("Під такою назвою цей телефон буде в списку пристроїв Telegram — і у вас, і на інших ваших пристроях. "
++                + "Порожнє поле — стандартна назва (модель телефону).",
++                "This phone will have this name in the list of Telegram devices, on this and on your other devices. "
++                        + "An empty field means the default name (the phone model)."),
++        DEVICE_RESET("Скинути", "Reset"),
++        SAVE("Зберегти", "Save"),
++        DEVICE_RESTART_TEXT("Назву збережено. Щоб Telegram передав її серверу, застосунок треба перезапустити; "
++                + "у списку пристроїв вона з’явиться за кілька секунд після запуску.",
++                "The name is saved. The app has to restart so that Telegram can send it to the server; "
++                        + "it appears in the list of devices a few seconds after the start."),
++        SESSION_LABEL("«Aurora» замість назви програми", "\"Aurora\" instead of the app name"),
++        DEVICE_INFO("Назва пристрою — це модель, яку застосунок сам повідомляє серверу: вона діє після перезапуску й видна на всіх ваших "
++                + "пристроях у списку «Пристрої». Перемикач нижче змінює лише те, що показує цей телефон: для входів із цього застосунку "
++                + "замість назви програми з my.telegram.org (наприклад, dfgdfgdfg) пишеться «Aurora». На інших пристроях лишається назва, "
++                + "задана на my.telegram.org (API development tools).",
++                "The device name is the model the app itself reports to the server: it applies after a restart and is visible on all your "
++                        + "devices in the Devices list. The switch below only changes what this phone shows: for logins from this app, "
++                        + "\"Aurora\" is written instead of the app name from my.telegram.org (for example dfgdfgdfg). Other devices keep "
++                        + "the name set at my.telegram.org (API development tools)."),
 +
 +        HEADER_LOOK("Вигляд і приватність", "Look and privacy"),
 +        HIDE_STORIES("Прибрати рядок історій", "Hide the stories row"),
@@ -6067,10 +6877,23 @@ index 291afe9ef..083b18dc0 100644
              setSelected(LauncherIconController.isEnabled(icon), false);
          }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
-index a96c7d9d9..f5ef80fe8 100644
+index a96c7d9d9..58163559d 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
-@@ -9017,10 +9017,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -1771,6 +1771,12 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+     private final boolean ALPHA_PROPERTY_WORKAROUND = Build.VERSION.SDK_INT == 28;
+     private float alphaInternal = 1f;
+ 
++    // Aurora: the tint over the bubble of a message that was deleted and kept (what was decided is remembered per message and per version of the marks)
++    private MessageObject auroraTintMessage;
++    private int auroraTintVersion = -1;
++    private boolean auroraTint;
++    private Paint auroraTintPaint;
++
+     public final ChatMessageTransitionParams transitionParams = new ChatMessageTransitionParams(this);
+     boolean edited;
+     boolean imageDrawn;
+@@ -9017,10 +9023,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                      }
                      float maxHeight;
                      int maxWidth;
@@ -6084,13 +6907,13 @@ index a96c7d9d9..f5ef80fe8 100644
                      }
                      String filter;
                      if (messageObject.isAnimatedEmoji() || messageObject.isDice()) {
-@@ -15631,6 +15632,14 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -15631,6 +15638,14 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
       * before a cell lays it out (RichWidgetBlock#estimateSafeArea).
       */
      public static String timeString(MessageObject current, MessageObject message, boolean edited, int editDate) {
 +        final String time = timeStringPlain(current, message, edited, editDate);
 +        if (!time.isEmpty() && org.telegram.ui.Aurora.AuroraDeleted.isMarked(current)) {
-+            return org.telegram.ui.Aurora.AuroraDeleted.LABEL + time; // Aurora: the message was deleted by its author, we kept it
++            return org.telegram.ui.Aurora.AuroraDeleted.plainLabel() + time; // Aurora: only an estimate, measureTime puts the real badge (a span) before the time
 +        }
 +        return time;
 +    }
@@ -6099,6 +6922,87 @@ index a96c7d9d9..f5ef80fe8 100644
          if (current.notime || current.isSponsored() || current.isQuickReply() || current.isWelcomeMessage()) {
              return "";
          } else if (current.scheduled && current.messageOwner.date == 0x7FFFFFFE) {
+@@ -15725,7 +15740,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+                 }
+             }
+         }
+-        timeString = timeString(currentMessageObject, messageObject, edited, currentMessagesGroup != null ? currentMessagesGroup.getMaxEditDate() : messageObject.messageOwner.edit_date);
++        timeString = timeStringPlain(currentMessageObject, messageObject, edited, currentMessagesGroup != null ? currentMessagesGroup.getMaxEditDate() : messageObject.messageOwner.edit_date);
+         if (currentMessageObject.messageOwner.video_processing_pending) {
+             timeString = formatString(R.string.ScheduledTimeApprox, timeString);
+         }
+@@ -15740,6 +15755,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+         } else {
+             currentTimeString = timeString;
+         }
++        if (!timeString.isEmpty() && org.telegram.ui.Aurora.AuroraDeleted.isMarked(currentMessageObject)) {
++            // Aurora: the message was deleted by its author and we kept it: the badge goes before the time
++            currentTimeString = org.telegram.ui.Aurora.AuroraDeletedBadge.decorate(currentTimeString, timeString, org.telegram.ui.Aurora.AuroraDeleted.style());
++        }
+         if (currentMessageObject.isStakedDice()) {
+             currentTimeString = TextUtils.concat("💎", StarsIntroActivity.formatTON(currentMessageObject.getStakedDiceAmount()), "  ", currentTimeString);
+             currentTimeString = StarsIntroActivity.replaceDiamond(currentTimeString, 0.55f, null, 0, dp(-.33f), 1.05f);
+@@ -15769,7 +15788,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+                 currentTimeString = TextUtils.concat(formatString(R.string.MessageScheduledRepeatSeconds, period), ", ", currentTimeString);
+             }
+         }
+-        timeTextWidth = timeWidth = (int) Math.ceil(Theme.chat_timePaint.measureText(currentTimeString, 0, currentTimeString == null ? 0 : currentTimeString.length()));
++        timeTextWidth = timeWidth = org.telegram.ui.Aurora.AuroraDeletedBadge.extraWidth(currentTimeString, Theme.chat_timePaint) + (int) Math.ceil(Theme.chat_timePaint.measureText(currentTimeString, 0, currentTimeString == null ? 0 : currentTimeString.length()));
+         if (currentMessageObject.scheduled && currentMessageObject.messageOwner.date == 0x7FFFFFFE || currentMessageObject.notime) {
+             timeWidth -= dp(8);
+         }
+@@ -18241,6 +18260,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+                     }
+                 }
+             }
++            auroraDrawDeletedTint(canvas, alphaInternal); // Aurora: a faint red wash over the bubble of a kept deleted message
+         }
+         if (currentMessageObject != null && currentMessageObject.isRoundVideo()) {
+             currentBackgroundDrawable.setRoundingRadius(0);
+@@ -18250,6 +18270,30 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+         return true;
+     }
+ 
++    /** Aurora: the red wash over the bubble of a message that was deleted and kept; the look is chosen in Settings, Aurora. */
++    private void auroraDrawDeletedTint(Canvas canvas, float alpha) {
++        final MessageObject message = currentMessageObject;
++        if (message == null || currentBackgroundDrawable == null) {
++            return;
++        }
++        final int version = org.telegram.ui.Aurora.AuroraDeleted.version();
++        if (auroraTintMessage != message || auroraTintVersion != version) {
++            auroraTintMessage = message;
++            auroraTintVersion = version;
++            auroraTint = org.telegram.ui.Aurora.AuroraDeleted.tinted(message);
++        }
++        if (!auroraTint || alpha <= 0f) {
++            return;
++        }
++        if (auroraTintPaint == null) {
++            auroraTintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        }
++        final int color = org.telegram.ui.Aurora.AuroraDeleted.TINT_COLOR;
++        auroraTintPaint.setColor(color);
++        auroraTintPaint.setAlpha(Math.round((color >>> 24) * Math.min(1f, alpha)));
++        currentBackgroundDrawable.drawCached(canvas, backgroundCacheParams, auroraTintPaint);
++    }
++
+     private void animateCheckboxTranslation() {
+         if (checkBoxVisible || checkBoxAnimationInProgress) {
+             if (checkBoxVisible && checkBoxAnimationProgress == 1.0f || !checkBoxVisible && checkBoxAnimationProgress == 0.0f) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java
+index 7132ddc0a..c422f1acc 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java
+@@ -251,7 +251,7 @@ public class SessionCell extends FrameLayout {
+             detailExTextView.setText(spannableStringBuilder);
+ 
+             stringBuilder = new StringBuilder();
+-            stringBuilder.append(session.app_name);
++            stringBuilder.append(org.telegram.ui.Aurora.AuroraSessions.appName(session.api_id, org.telegram.messenger.BuildVars.APP_ID, session.app_name)); // Aurora
+             stringBuilder.append(" ").append(session.app_version);
+ 
+             detailTextView.setText(stringBuilder);
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ThemesHorizontalListCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ThemesHorizontalListCell.java
 index 0ff4d685b..5f2c9d4a6 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ThemesHorizontalListCell.java
@@ -6113,7 +7017,7 @@ index 0ff4d685b..5f2c9d4a6 100644
                          Theme.chat_instantViewRectPaint.setColor(0x2bb0b5ba);
                          canvas.drawRoundRect(rect, AndroidUtilities.dp(6), AndroidUtilities.dp(6), Theme.chat_instantViewRectPaint);
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
-index 64cc01d7f..366f80408 100644
+index 64cc01d7f..225af1e2d 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 @@ -321,6 +321,7 @@ import org.telegram.ui.Components.spoilers.SpoilerEffect;
@@ -6142,7 +7046,15 @@ index 64cc01d7f..366f80408 100644
      private final static int scheduled = 63;
      private final static int edit_quick_reply = 64;
  
-@@ -4089,6 +4094,10 @@ public class ChatActivity extends BaseFragment implements
+@@ -2964,6 +2969,7 @@ public class ChatActivity extends BaseFragment implements
+             .add(NotificationCenter.didLoadSendAsPeers)
+             .add(NotificationCenter.closeChatActivity)
+             .add(NotificationCenter.messagesDeleted)
++            .add(NotificationCenter.auroraMarksChanged)
+             .add(NotificationCenter.historyCleared)
+             .add(NotificationCenter.messageReceivedByServer)
+             .add(NotificationCenter.messageReceivedByAck)
+@@ -4089,6 +4095,10 @@ public class ChatActivity extends BaseFragment implements
                      if (!getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId(), true)) {
                          updateTopPanel(true);
                      }
@@ -6153,7 +7065,7 @@ index 64cc01d7f..366f80408 100644
                  } else if (id == call || id == video_call) {
                      if (currentUser != null && getParentActivity() != null) {
                          VoIPHelper.startCall(currentUser, id == video_call, userInfo != null && userInfo.video_calls_available, getParentActivity(), getMessagesController().getUserFull(currentUser.id), getAccountInstance());
-@@ -4498,6 +4507,12 @@ public class ChatActivity extends BaseFragment implements
+@@ -4498,6 +4508,12 @@ public class ChatActivity extends BaseFragment implements
              }
              translateItem = headerItem.lazilyAddSubItem(translate, R.drawable.msg_translate, LocaleController.getString(R.string.TranslateMessage));
              updateTranslateItemVisibility();
@@ -6166,7 +7078,7 @@ index 64cc01d7f..366f80408 100644
              if (currentChat != null && !currentChat.creator && !ChatObject.hasAdminRights(currentChat)) {
                  headerItem.lazilyAddSubItem(report, R.drawable.msg_report, LocaleController.getString(R.string.ReportChat));
              }
-@@ -6982,6 +6997,9 @@ public class ChatActivity extends BaseFragment implements
+@@ -6982,6 +6998,9 @@ public class ChatActivity extends BaseFragment implements
                      if (searchOtherButton != null && searchOtherButton.getVisibility() == View.VISIBLE && isKeyboardVisible()) {
                          AndroidUtilities.hideKeyboard(getParentActivity().getCurrentFocus());
                      }
@@ -6176,7 +7088,7 @@ index 64cc01d7f..366f80408 100644
                      releaseNewsAnchor();
                      if (newState == RecyclerView.SCROLL_STATE_SETTLING) {
                          wasManualScroll = true;
-@@ -8669,6 +8687,10 @@ public class ChatActivity extends BaseFragment implements
+@@ -8669,6 +8688,10 @@ public class ChatActivity extends BaseFragment implements
          bottomChannelButtonsLayout.getContainer().addView(bottomOverlayLinksText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.CENTER));
          ThemeBind.selectorBackground(bottomOverlayLinksText, Theme.createSelectorDrawable(getThemedColor(Theme.key_listSelector), Theme.RIPPLE_MASK_ALL), null, ThemeBind.of(Theme.key_listSelector), getResourceProvider());
          bottomOverlayLinksText.setOnClickListener(v -> {
@@ -6187,7 +7099,7 @@ index 64cc01d7f..366f80408 100644
              if (chatMode == MODE_DEFAULT && getMessagesController().config.freezeUntilDate.get() > getConnectionsManager().getCurrentTime() && !AccountFrozenAlert.isSpamBot(currentAccount, currentUser)) {
                  AccountFrozenAlert.show(getContext(), currentAccount, getResourceProvider());
              }
-@@ -10094,7 +10116,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -10094,7 +10117,7 @@ public class ChatActivity extends BaseFragment implements
          translateButton = new TranslateButton(getContext(), this, themeDelegate) {
              @Override
              protected void onButtonClick() {
@@ -6196,7 +7108,7 @@ index 64cc01d7f..366f80408 100644
                      getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId());
                  } else {
                      MessagesController.getNotificationsSettings(currentAccount).edit().putInt("dialog_show_translate_count" + getDialogId(), 14).commit();
-@@ -23249,6 +23271,10 @@ public class ChatActivity extends BaseFragment implements
+@@ -23249,6 +23272,10 @@ public class ChatActivity extends BaseFragment implements
              }
          } else if (id == NotificationCenter.didUpdateConnectionState) {
              int state = ConnectionsManager.getInstance(account).getConnectionState();
@@ -6207,7 +7119,40 @@ index 64cc01d7f..366f80408 100644
          } else if (id == NotificationCenter.chatOnlineCountDidLoad) {
              Long chatId = (Long) args[0];
              if (chatInfo == null || currentChat == null || currentChat.id != chatId) {
-@@ -29119,6 +29145,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -23634,6 +23661,8 @@ public class ChatActivity extends BaseFragment implements
+             if (updated && chatAdapter != null) {
+                 chatAdapter.notifyDataSetChanged(false);
+             }
++        } else if (id == NotificationCenter.auroraMarksChanged) {
++            auroraShowKept((Long) args[0], (ArrayList<Integer>) args[1]); // Aurora: messages that were deleted but kept get their mark at once
+         } else if (id == NotificationCenter.messagesDeleted) {
+             boolean scheduled = (Boolean) args[2];
+             if (scheduled != (chatMode == MODE_SCHEDULED)) {
+@@ -27773,6 +27802,23 @@ public class ChatActivity extends BaseFragment implements
+         return sponsoredMessagesCount;
+     }
+ 
++    /** Aurora: messages that someone deleted stay in the chat (the keep-deleted switch): redraw the ones on the screen with their mark now. */
++    private void auroraShowKept(long channelId, ArrayList<Integer> ids) {
++        if (ids == null || chatAdapter == null || chatListView == null || chatMode == MODE_SCHEDULED || chatMode == MODE_QUICK_REPLIES || chatMode == MODE_WELCOME_MESSAGES) {
++            return;
++        }
++        if (channelId != (ChatObject.isChannel(currentChat) ? currentChat.id : 0)) {
++            return;
++        }
++        for (int i = 0, n = ids.size(); i < n; i++) {
++            final MessageObject message = messagesDict[0].get(ids.get(i));
++            if (message != null) {
++                message.forceUpdate = true;
++                chatAdapter.updateRowWithMessageObject(message, true, false);
++            }
++        }
++    }
++
+     private void processDeletedMessages(ArrayList<Integer> markAsDeletedMessages, long channelId, boolean sent) {
+         processDeletedMessages(markAsDeletedMessages, channelId, sent, true);
+     }
+@@ -29119,6 +29165,7 @@ public class ChatActivity extends BaseFragment implements
              }
          }
          fillActionModeMenu(menu, currentEncryptedChat, true, true);
@@ -6215,7 +7160,7 @@ index 64cc01d7f..366f80408 100644
          return true;
      }
  
-@@ -29196,7 +29223,22 @@ public class ChatActivity extends BaseFragment implements
+@@ -29196,7 +29243,22 @@ public class ChatActivity extends BaseFragment implements
          boolean showSuggestButton = false;
          boolean showSearchButton = chatMode == MODE_DEFAULT && ChatObject.isChannelOrGiga(currentChat);
          boolean showGigaGroupButton = false;
@@ -6239,7 +7184,7 @@ index 64cc01d7f..366f80408 100644
              if (bottomOverlayStartButton != null) {
                  bottomOverlayStartButton.setVisibility(View.INVISIBLE);
              }
-@@ -30681,7 +30723,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -30681,7 +30743,7 @@ public class ChatActivity extends BaseFragment implements
  
          boolean showRestartTopic = !isInPreviewMode() && forumTopic != null && forumTopic.closed && !forumTopic.hidden && ChatObject.canManageTopic(currentAccount, currentChat, forumTopic);
          boolean showTranslate = (
@@ -6248,7 +7193,7 @@ index 64cc01d7f..366f80408 100644
                  getMessagesController().getTranslateController().isDialogTranslatable(getDialogId()) && !getMessagesController().getTranslateController().isTranslateDialogHidden(getDialogId()) :
                  !getMessagesController().premiumFeaturesBlocked() && preferences.getInt("dialog_show_translate_count" + did, 5) <= 0
          ) || DEBUG_TOP_PANELS;
-@@ -35671,6 +35713,14 @@ public class ChatActivity extends BaseFragment implements
+@@ -35671,6 +35733,14 @@ public class ChatActivity extends BaseFragment implements
                  getMediaDataController().addRecentSticker(MediaDataController.TYPE_FAVE, selectedObject, selectedObject.getDocument(), (int) (System.currentTimeMillis() / 1000), true);
                  break;
              }
@@ -6263,7 +7208,7 @@ index 64cc01d7f..366f80408 100644
              case OPTION_COPY_LINK: {
                  TLRPC.TL_channels_exportMessageLink req = new TLRPC.TL_channels_exportMessageLink();
                  if (selectedObject == replyingMessageObject && isComments) {
-@@ -47464,6 +47514,16 @@ public class ChatActivity extends BaseFragment implements
+@@ -47464,6 +47534,16 @@ public class ChatActivity extends BaseFragment implements
                      options.add(OPTION_COPY_LINK);
                      icons.add(R.drawable.msg_link);
                  }
@@ -6476,6 +7421,19 @@ index 0147d8e24..a56e88517 100644
      }
  
      public static void showCocoonAlert(Context context, Theme.ResourcesProvider resourcesProvider) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/UndoView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/UndoView.java
+index 808ce32d6..6b09b6686 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/UndoView.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/UndoView.java
+@@ -1284,7 +1284,7 @@ public class UndoView extends FrameLayout implements Theme.Colorable {
+ 
+             layoutParams.leftMargin = AndroidUtilities.dp(58);
+             layoutParams.topMargin = AndroidUtilities.dp(6);
+-            subinfoTextView.setText(authorization.app_name);
++            subinfoTextView.setText(org.telegram.ui.Aurora.AuroraSessions.appName(authorization.api_id, org.telegram.messenger.BuildVars.APP_ID, authorization.app_name)); // Aurora
+             subinfoTextView.setVisibility(VISIBLE);
+             infoTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+             infoTextView.setTypeface(AndroidUtilities.bold());
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/voip/VoIPHelper.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/voip/VoIPHelper.java
 index cb6f2e2a7..b606530f6 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Components/voip/VoIPHelper.java
@@ -9549,6 +10507,34 @@ index 75dfb6ca6..5911fa8d7 100644
                      final int account = i;
                      try {
                          MessagesController.getInstance(account).getTranslateController().checkRestrictedLanguagesUpdate();
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SessionBottomSheet.java b/TMessagesProj/src/main/java/org/telegram/ui/SessionBottomSheet.java
+index c1c038f82..ae2cee021 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SessionBottomSheet.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SessionBottomSheet.java
+@@ -111,7 +111,7 @@ public class SessionBottomSheet extends BottomSheet {
+ 
+         ItemView applicationItemView = new ItemView(context, false);
+         stringBuilder = new StringBuilder();
+-        stringBuilder.append(session.app_name);
++        stringBuilder.append(org.telegram.ui.Aurora.AuroraSessions.appName(session.api_id, org.telegram.messenger.BuildVars.APP_ID, session.app_name)); // Aurora
+         stringBuilder.append(" ").append(session.app_version);
+         applicationItemView.valueText.setText(stringBuilder);
+         Drawable drawable = ContextCompat.getDrawable(context, R.drawable.menu_devices).mutate();
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SessionsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SessionsActivity.java
+index b24af0633..7e013ddea 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SessionsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SessionsActivity.java
+@@ -756,8 +756,9 @@ public class SessionsActivity extends BaseFragment implements NotificationCenter
+         session.flags = 1;
+         session.current = true;
+         session.platform = "Android";
+-        session.device_model = Build.MANUFACTURER + " " + Build.MODEL;
++        session.device_model = org.telegram.ui.Aurora.AuroraSessions.deviceModel(Build.MANUFACTURER + " " + Build.MODEL); // Aurora
+         session.system_version = "SDK " + Build.VERSION.SDK_INT;
++        session.api_id = BuildVars.APP_ID; // Aurora: so that the name of the app below can be replaced like in the list from the server
+         session.app_name = "Telegram Android";
+         session.app_version = "";
+         try {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
 index 6c9019578..18d9dcaf5 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
