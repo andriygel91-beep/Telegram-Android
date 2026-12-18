@@ -2332,6 +2332,121 @@ index 000000000..d0a25b932
 +        }
 +    }
 +}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraCategory.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraCategory.java
+new file mode 100644
+index 000000000..bd7432cbc
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraCategory.java
+@@ -0,0 +1,109 @@
++package org.telegram.ui.Aurora;
++
++import org.telegram.ui.Aurora.AuroraText.T;
++
++/**
++ * The topics the Aurora settings are sorted into: the main screen lists them, each opens its own screen with the
++ * switches of that topic. This class knows the topics, their titles and how many of their switches are on (the number
++ * the main screen shows next to the title). It changes nothing: the switches themselves live in {@link AuroraConfig}.
++ */
++public final class AuroraCategory {
++
++    /** The main screen (not a topic). */
++    public static final int HUB = 0;
++    public static final int GHOST = 1;
++    public static final int DELETED = 2;
++    public static final int LOOK = 3;
++    public static final int CHAT = 4;
++    public static final int ACCOUNTS = 5;
++    public static final int AI = 6;
++
++    /** The topics are 1..LAST; the order is the order on the main screen. */
++    public static final int LAST = AI;
++
++    /** A switch that can tell whether it is on. */
++    interface Flag {
++        boolean on();
++    }
++
++    private AuroraCategory() {
++    }
++
++    /** A known topic or the main screen; anything else is the main screen. */
++    public static int valid(int category) {
++        return category >= GHOST && category <= LAST ? category : HUB;
++    }
++
++    /** The title of a topic (the title of the main screen for {@link #HUB}). */
++    public static T title(int category) {
++        switch (valid(category)) {
++            case GHOST:
++                return T.CAT_GHOST;
++            case DELETED:
++                return T.CAT_DELETED;
++            case LOOK:
++                return T.CAT_LOOK;
++            case CHAT:
++                return T.CAT_CHAT;
++            case ACCOUNTS:
++                return T.CAT_ACCOUNTS;
++            case AI:
++                return T.CAT_AI;
++            default:
++                return T.TITLE;
++        }
++    }
++
++    /** The switches that count for a topic, the same ones that are on its screen. */
++    private static Flag[] flags(int category) {
++        switch (valid(category)) {
++            case GHOST:
++                return new Flag[]{AuroraConfig::noReadReceipts, AuroraConfig::noTyping, AuroraConfig::hideOnline, AuroraConfig::noStoryViews};
++            case DELETED:
++                return new Flag[]{AuroraConfig::keepDeleted, AuroraConfig::editHistory};
++            case LOOK:
++                return new Flag[]{AuroraConfig::oldLookChosen, AuroraConfig::amoledChosen, AuroraConfig::hideStoriesBar, AuroraConfig::hidePhone};
++            case CHAT:
++                return new Flag[]{AuroraConfig::hideKeyboardOnScroll, AuroraConfig::jumpToStart, AuroraConfig::fancyText, AuroraConfig::fastDownloads,
++                        AuroraConfig::confirmCalls, AuroraConfig::confirmStickers, AuroraConfig::messageDetails, AuroraConfig::hideAds};
++            case ACCOUNTS:
++                return new Flag[]{AuroraConfig::moreAccounts, AuroraConfig::maxAccounts, AuroraConfig::viewOnlyMode, AuroraConfig::sessionLabel,
++                        () -> !AuroraSessions.deviceName().isEmpty()};
++            case AI:
++                return new Flag[]{AuroraConfig::autoTranslate};
++            default:
++                return new Flag[0];
++        }
++    }
++
++    /** How many switches the topic has. */
++    public static int total(int category) {
++        return flags(category).length;
++    }
++
++    /** How many of them are on. A switch that cannot be read counts as off. */
++    public static int enabled(int category) {
++        int n = 0;
++        for (Flag flag : flags(category)) {
++            try {
++                if (flag.on()) {
++                    n++;
++                }
++            } catch (Throwable ignore) {
++            }
++        }
++        return n;
++    }
++
++    /** What the main screen shows next to a topic: "Off", "2/4", or for the AI topic "On" / "Off". */
++    public static String summary(int category) {
++        final int on = enabled(category);
++        if (on == 0) {
++            return AuroraText.t(T.CAT_OFF);
++        }
++        if (valid(category) == AI) {
++            return AuroraText.t(T.CAT_ON);
++        }
++        return on + "/" + total(category);
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
 new file mode 100644
 index 000000000..3dff08224
@@ -4700,6 +4815,93 @@ index 000000000..540c73bf6
 +        return clusters;
 +    }
 +}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraHeaderView.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraHeaderView.java
+new file mode 100644
+index 000000000..754b0c111
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraHeaderView.java
+@@ -0,0 +1,81 @@
++package org.telegram.ui.Aurora;
++
++import static org.telegram.messenger.AndroidUtilities.dp;
++
++import android.content.Context;
++import android.graphics.Outline;
++import android.graphics.drawable.Drawable;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.View;
++import android.view.ViewOutlineProvider;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.BuildVars;
++import org.telegram.messenger.SharedConfig;
++import org.telegram.ui.ActionBar.Theme;
++import org.telegram.ui.Components.LayoutHelper;
++import org.telegram.ui.Components.RecyclerListView;
++
++/** The top of the main Aurora screen: the icon of the app with rounded corners, the name and the version under it. */
++public class AuroraHeaderView extends LinearLayout {
++
++    public AuroraHeaderView(Context context, Theme.ResourcesProvider resourcesProvider) {
++        super(context);
++        setOrientation(VERTICAL);
++        setGravity(Gravity.CENTER_HORIZONTAL);
++        setPadding(dp(16), dp(4), dp(16), dp(20));
++        setTag(RecyclerListView.TAG_NOT_SECTION);
++
++        final ImageView icon = new ImageView(context);
++        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
++        icon.setOutlineProvider(new ViewOutlineProvider() {
++            @Override
++            public void getOutline(View view, Outline outline) {
++                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(22));
++            }
++        });
++        icon.setClipToOutline(true);
++        final Drawable drawable = appIcon(context);
++        if (drawable != null) {
++            icon.setImageDrawable(drawable);
++        }
++        addView(icon, LayoutHelper.createLinear(88, 88, Gravity.CENTER_HORIZONTAL, 0, 8, 0, 0));
++
++        final TextView title = new TextView(context);
++        title.setTypeface(AndroidUtilities.bold());
++        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 26);
++        title.setGravity(Gravity.CENTER);
++        title.setText(AuroraText.t(AuroraText.T.TITLE));
++        title.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
++        addView(title, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 14, 0, 0));
++
++        final TextView version = new TextView(context);
++        version.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
++        version.setGravity(Gravity.CENTER);
++        version.setText(versionText());
++        version.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
++        addView(version, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 4, 0, 0));
++    }
++
++    /** The icon the launcher shows for the app; null when it cannot be loaded (the header then has no picture). */
++    private static Drawable appIcon(Context context) {
++        try {
++            return context.getApplicationInfo().loadIcon(context.getPackageManager());
++        } catch (Throwable ignore) {
++            return null;
++        }
++    }
++
++    /** "13.4.6 (74219)": the version of Telegram this build is made from and the build number. */
++    private static String versionText() {
++        try {
++            return BuildVars.BUILD_VERSION_STRING + " (" + SharedConfig.buildVersion() + ")";
++        } catch (Throwable ignore) {
++            return BuildVars.BUILD_VERSION_STRING;
++        }
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarkStore.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarkStore.java
 new file mode 100644
 index 000000000..883124002
@@ -5207,10 +5409,10 @@ index 000000000..a1462893e
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
 new file mode 100644
-index 000000000..d4d7b70eb
+index 000000000..d058f4d26
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
-@@ -0,0 +1,582 @@
+@@ -0,0 +1,699 @@
 +package org.telegram.ui.Aurora;
 +
 +import static org.telegram.messenger.AndroidUtilities.dp;
@@ -5228,6 +5430,7 @@ index 000000000..d4d7b70eb
 +
 +import org.telegram.messenger.AndroidUtilities;
 +import org.telegram.messenger.FileLog;
++import org.telegram.messenger.R;
 +import org.telegram.ui.ActionBar.AlertDialog;
 +import org.telegram.ui.ActionBar.Theme;
 +import org.telegram.ui.ActionBar.ThemeBind;
@@ -5245,9 +5448,9 @@ index 000000000..d4d7b70eb
 +import java.util.ArrayList;
 +
 +/**
-+ * Settings → Aurora: chat translation with Gemini, convenience switches, chat and files, look and privacy,
-+ * ghost mode, hiding ads, keeping deleted messages, the history of edits, the view-only mode and the name of this
-+ * device in the list of sessions.
++ * Settings → Aurora. The main screen shows the icon, the name and the version of the app and the list of topics;
++ * every topic opens a screen of its own (the same class with a topic number): ghost mode, deleted messages and edits,
++ * look, chat and convenience, accounts and sessions, AI (Gemini).
 + * Every switch is off until the person turns it on (the view-only switch is the one exception: it only protects
 + * the data, so it starts on); the risky ones ask to confirm the risk once,
 + * and translation asks for a Gemini key and for consent to send text to Google.
@@ -5283,6 +5486,26 @@ index 000000000..d4d7b70eb
 +    private static final int ID_DELETED_STYLE = 27;
 +    private static final int ID_DEVICE_NAME = 28;
 +    private static final int ID_SESSION_LABEL = 29;
++    private static final int ID_CAT_GHOST = 30;
++    private static final int ID_CAT_DELETED = 31;
++    private static final int ID_CAT_LOOK = 32;
++    private static final int ID_CAT_CHAT = 33;
++    private static final int ID_CAT_ACCOUNTS = 34;
++    private static final int ID_CAT_AI = 35;
++    private static final int ID_OPEN_GEMINI = 36;
++
++    /** Which screen this is: the main one ({@link AuroraCategory#HUB}) or the screen of one topic. */
++    private final int category;
++    /** The top of the main screen; made once per view, so that the list keeps the same view when it is refreshed. */
++    private AuroraHeaderView headerView;
++
++    public AuroraSettingsActivity() {
++        this(AuroraCategory.HUB);
++    }
++
++    public AuroraSettingsActivity(int category) {
++        this.category = AuroraCategory.valid(category);
++    }
 +
 +    @Override
 +    protected boolean useSimpleActionBar() {
@@ -5291,6 +5514,7 @@ index 000000000..d4d7b70eb
 +
 +    @Override
 +    public View createView(Context context) {
++        headerView = null;
 +        setHasOwnBackground(true);
 +        fragmentView = super.createView(context);
 +        listView.setSections();
@@ -5310,41 +5534,68 @@ index 000000000..d4d7b70eb
 +
 +    @Override
 +    protected CharSequence getTitle() {
-+        return AuroraText.t(T.TITLE);
++        return AuroraText.t(AuroraCategory.title(category));
++    }
++
++    @Override
++    public void onResume() {
++        super.onResume();
++        if (listView != null && listView.adapter != null) {
++            listView.adapter.update(false); // the numbers on the main screen follow what was changed on a topic screen
++        }
 +    }
 +
 +    @Override
 +    protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-+        items.add(UItem.asHeader(AuroraText.t(T.HEADER_OLD_LOOK)));
-+        items.add(UItem.asCheck(ID_OLD_LOOK, AuroraText.t(T.OLD_LOOK)).setChecked(AuroraConfig.oldLookChosen()));
-+        items.add(UItem.asCheck(ID_AMOLED, AuroraText.t(T.AMOLED)).setChecked(AuroraConfig.amoledChosen()));
-+        items.add(UItem.asShadow(AuroraText.t(T.OLD_LOOK_INFO) + "\n\n" + AuroraText.t(T.AMOLED_INFO)));
++        switch (category) {
++            case AuroraCategory.GHOST:
++                fillGhost(items);
++                break;
++            case AuroraCategory.DELETED:
++                fillDeleted(items);
++                break;
++            case AuroraCategory.LOOK:
++                fillLook(items);
++                break;
++            case AuroraCategory.CHAT:
++                fillChat(items);
++                break;
++            case AuroraCategory.ACCOUNTS:
++                fillAccounts(items);
++                break;
++            case AuroraCategory.AI:
++                fillAi(items);
++                break;
++            default:
++                fillHub(items);
++                break;
++        }
++    }
 +
-+        items.add(UItem.asHeader(AuroraText.t(T.HEADER_TRANSLATE)));
-+        items.add(UItem.asCheck(ID_TRANSLATE, AuroraText.t(T.TRANSLATE_CHAT)).setChecked(AuroraTranslate.enabled()));
-+        items.add(UItem.asShadow(AuroraText.t(T.TRANSLATE_INFO)));
++    /** The main screen: the icon, the name and the version, then the topics with how many of their switches are on. */
++    private void fillHub(ArrayList<UItem> items) {
++        final Context context = getParentActivity();
++        if (headerView == null && context != null) {
++            headerView = new AuroraHeaderView(context, getResourceProvider());
++        }
++        if (headerView != null) {
++            items.add(UItem.asCustomShadow(headerView));
++        }
++        items.add(UItem.asHeader(AuroraText.t(T.CATEGORIES)));
++        items.add(topic(ID_CAT_GHOST, R.drawable.msg_secret, AuroraCategory.GHOST));
++        items.add(topic(ID_CAT_DELETED, R.drawable.msg_delete, AuroraCategory.DELETED));
++        items.add(topic(ID_CAT_LOOK, R.drawable.msg_palette, AuroraCategory.LOOK));
++        items.add(topic(ID_CAT_CHAT, R.drawable.msg_viewchats, AuroraCategory.CHAT));
++        items.add(topic(ID_CAT_ACCOUNTS, R.drawable.msg_contacts, AuroraCategory.ACCOUNTS));
++        items.add(topic(ID_CAT_AI, R.drawable.msg_ai, AuroraCategory.AI));
++        items.add(UItem.asShadow(AuroraText.t(T.HUB_INFO)));
++    }
 +
-+        items.add(UItem.asHeader(AuroraText.t(T.HEADER_EXTRAS)));
-+        items.add(UItem.asCheck(ID_CONFIRM_CALLS, AuroraText.t(T.CONFIRM_CALLS)).setChecked(AuroraConfig.confirmCalls()));
-+        items.add(UItem.asCheck(ID_CONFIRM_STICKERS, AuroraText.t(T.CONFIRM_STICKERS)).setChecked(AuroraConfig.confirmStickers()));
-+        items.add(UItem.asCheck(ID_DETAILS, AuroraText.t(T.MESSAGE_DETAILS)).setChecked(AuroraConfig.messageDetails()));
-+        items.add(UItem.asCheck(ID_MORE_ACCOUNTS, AuroraText.t(T.MORE_ACCOUNTS)).setChecked(AuroraConfig.moreAccounts()));
-+        items.add(UItem.asCheck(ID_MAX_ACCOUNTS, AuroraText.t(T.MAX_ACCOUNTS)).setChecked(AuroraConfig.maxAccounts()));
-+        items.add(UItem.asShadow(AuroraText.t(T.EXTRAS_INFO)));
++    private static UItem topic(int id, int icon, int category) {
++        return UItem.asButton(id, icon, AuroraText.t(AuroraCategory.title(category)), AuroraCategory.summary(category));
++    }
 +
-+        items.add(UItem.asHeader(AuroraText.t(T.HEADER_CHAT)));
-+        items.add(UItem.asCheck(ID_HIDE_KEYBOARD, AuroraText.t(T.HIDE_KEYBOARD)).setChecked(AuroraConfig.hideKeyboardOnScroll()));
-+        items.add(UItem.asCheck(ID_JUMP_START, AuroraText.t(T.JUMP_START)).setChecked(AuroraConfig.jumpToStart()));
-+        items.add(UItem.asCheck(ID_FANCY_TEXT, AuroraText.t(T.FANCY_TEXT)).setChecked(AuroraConfig.fancyText()));
-+        items.add(UItem.asCheck(ID_FAST_DOWNLOADS, AuroraText.t(T.FAST_DOWNLOADS)).setChecked(AuroraConfig.fastDownloads()));
-+        items.add(UItem.asButton(ID_STICKER_SIZE, AuroraText.t(T.STICKER_SIZE), stickerLabel(AuroraConfig.stickerPercent())));
-+        items.add(UItem.asShadow(AuroraText.t(T.CHAT_INFO)));
-+
-+        items.add(UItem.asHeader(AuroraText.t(T.HEADER_LOOK)));
-+        items.add(UItem.asCheck(ID_HIDE_STORIES, AuroraText.t(T.HIDE_STORIES)).setChecked(AuroraConfig.hideStoriesBar()));
-+        items.add(UItem.asCheck(ID_HIDE_PHONE, AuroraText.t(T.HIDE_PHONE)).setChecked(AuroraConfig.hidePhone()));
-+        items.add(UItem.asShadow(AuroraText.t(T.LOOK_INFO)));
-+
++    private void fillGhost(ArrayList<UItem> items) {
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_GHOST)));
 +        items.add(UItem.asCheck(ID_GHOST_ALL, AuroraText.t(T.GHOST_ALL)).setChecked(AuroraConfig.ghostAll()));
 +        items.add(UItem.asCheck(ID_GHOST_READ, AuroraText.t(T.GHOST_READ)).setChecked(AuroraConfig.noReadReceipts()));
@@ -5352,11 +5603,9 @@ index 000000000..d4d7b70eb
 +        items.add(UItem.asCheck(ID_GHOST_ONLINE, AuroraText.t(T.GHOST_ONLINE)).setChecked(AuroraConfig.hideOnline()));
 +        items.add(UItem.asCheck(ID_GHOST_STORIES, AuroraText.t(T.GHOST_STORIES)).setChecked(AuroraConfig.noStoryViews()));
 +        items.add(UItem.asShadow(AuroraText.t(T.GHOST_INFO)));
++    }
 +
-+        items.add(UItem.asHeader(AuroraText.t(T.HEADER_ADS)));
-+        items.add(UItem.asCheck(ID_ADS, AuroraText.t(T.HIDE_ADS)).setChecked(AuroraConfig.hideAds()));
-+        items.add(UItem.asShadow(AuroraText.t(T.ADS_INFO)));
-+
++    private void fillDeleted(ArrayList<UItem> items) {
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_DELETED)));
 +        items.add(UItem.asCheck(ID_KEEP, AuroraText.t(T.KEEP_DELETED)).setChecked(AuroraConfig.keepDeleted()));
 +        items.add(UItem.asButton(ID_DELETED_STYLE, AuroraText.t(T.DELETED_STYLE), deletedStyleLabel(AuroraConfig.deletedStyle())));
@@ -5370,6 +5619,45 @@ index 000000000..d4d7b70eb
 +            items.add(UItem.asButton(ID_CLEAR_EDITS, AuroraText.t(T.CLEAR_EDITS), String.valueOf(edits)));
 +        }
 +        items.add(UItem.asShadow(AuroraText.t(T.KEEP_INFO)));
++    }
++
++    private void fillLook(ArrayList<UItem> items) {
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_OLD_LOOK)));
++        items.add(UItem.asCheck(ID_OLD_LOOK, AuroraText.t(T.OLD_LOOK)).setChecked(AuroraConfig.oldLookChosen()));
++        items.add(UItem.asCheck(ID_AMOLED, AuroraText.t(T.AMOLED)).setChecked(AuroraConfig.amoledChosen()));
++        items.add(UItem.asShadow(AuroraText.t(T.OLD_LOOK_INFO) + "\n\n" + AuroraText.t(T.AMOLED_INFO)));
++
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_LOOK)));
++        items.add(UItem.asCheck(ID_HIDE_STORIES, AuroraText.t(T.HIDE_STORIES)).setChecked(AuroraConfig.hideStoriesBar()));
++        items.add(UItem.asCheck(ID_HIDE_PHONE, AuroraText.t(T.HIDE_PHONE)).setChecked(AuroraConfig.hidePhone()));
++        items.add(UItem.asShadow(AuroraText.t(T.LOOK_INFO)));
++    }
++
++    private void fillChat(ArrayList<UItem> items) {
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_CHAT)));
++        items.add(UItem.asCheck(ID_HIDE_KEYBOARD, AuroraText.t(T.HIDE_KEYBOARD)).setChecked(AuroraConfig.hideKeyboardOnScroll()));
++        items.add(UItem.asCheck(ID_JUMP_START, AuroraText.t(T.JUMP_START)).setChecked(AuroraConfig.jumpToStart()));
++        items.add(UItem.asCheck(ID_FANCY_TEXT, AuroraText.t(T.FANCY_TEXT)).setChecked(AuroraConfig.fancyText()));
++        items.add(UItem.asCheck(ID_FAST_DOWNLOADS, AuroraText.t(T.FAST_DOWNLOADS)).setChecked(AuroraConfig.fastDownloads()));
++        items.add(UItem.asButton(ID_STICKER_SIZE, AuroraText.t(T.STICKER_SIZE), stickerLabel(AuroraConfig.stickerPercent())));
++        items.add(UItem.asShadow(AuroraText.t(T.CHAT_INFO)));
++
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_EXTRAS)));
++        items.add(UItem.asCheck(ID_CONFIRM_CALLS, AuroraText.t(T.CONFIRM_CALLS)).setChecked(AuroraConfig.confirmCalls()));
++        items.add(UItem.asCheck(ID_CONFIRM_STICKERS, AuroraText.t(T.CONFIRM_STICKERS)).setChecked(AuroraConfig.confirmStickers()));
++        items.add(UItem.asCheck(ID_DETAILS, AuroraText.t(T.MESSAGE_DETAILS)).setChecked(AuroraConfig.messageDetails()));
++        items.add(UItem.asShadow(AuroraText.t(T.EXTRAS_INFO)));
++
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_ADS)));
++        items.add(UItem.asCheck(ID_ADS, AuroraText.t(T.HIDE_ADS)).setChecked(AuroraConfig.hideAds()));
++        items.add(UItem.asShadow(AuroraText.t(T.ADS_INFO)));
++    }
++
++    private void fillAccounts(ArrayList<UItem> items) {
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_ACCOUNTS)));
++        items.add(UItem.asCheck(ID_MORE_ACCOUNTS, AuroraText.t(T.MORE_ACCOUNTS)).setChecked(AuroraConfig.moreAccounts()));
++        items.add(UItem.asCheck(ID_MAX_ACCOUNTS, AuroraText.t(T.MAX_ACCOUNTS)).setChecked(AuroraConfig.maxAccounts()));
++        items.add(UItem.asShadow(AuroraText.t(T.ACCOUNTS_INFO)));
 +
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_SESSION)));
 +        items.add(UItem.asCheck(ID_VIEW_ONLY, AuroraText.t(T.VIEW_ONLY)).setChecked(AuroraConfig.viewOnlyMode()));
@@ -5381,9 +5669,40 @@ index 000000000..d4d7b70eb
 +        items.add(UItem.asShadow(AuroraText.t(T.DEVICE_INFO)));
 +    }
 +
++    private void fillAi(ArrayList<UItem> items) {
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_TRANSLATE)));
++        items.add(UItem.asCheck(ID_TRANSLATE, AuroraText.t(T.TRANSLATE_CHAT)).setChecked(AuroraTranslate.enabled()));
++        items.add(UItem.asShadow(AuroraText.t(T.TRANSLATE_INFO)));
++
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_GEMINI)));
++        items.add(UItem.asButton(ID_OPEN_GEMINI, AuroraText.t(T.GEMINI_SETTINGS), AuroraText.t(GeminiConfig.hasApiKey() ? T.GEMINI_KEY_SET : T.GEMINI_KEY_NONE)));
++        items.add(UItem.asShadow(AuroraText.t(T.GEMINI_INFO)));
++    }
++
 +    @Override
 +    protected void onClick(UItem item, View view, int position, float x, float y) {
 +        switch (item.id) {
++            case ID_CAT_GHOST:
++                presentFragment(new AuroraSettingsActivity(AuroraCategory.GHOST));
++                break;
++            case ID_CAT_DELETED:
++                presentFragment(new AuroraSettingsActivity(AuroraCategory.DELETED));
++                break;
++            case ID_CAT_LOOK:
++                presentFragment(new AuroraSettingsActivity(AuroraCategory.LOOK));
++                break;
++            case ID_CAT_CHAT:
++                presentFragment(new AuroraSettingsActivity(AuroraCategory.CHAT));
++                break;
++            case ID_CAT_ACCOUNTS:
++                presentFragment(new AuroraSettingsActivity(AuroraCategory.ACCOUNTS));
++                break;
++            case ID_CAT_AI:
++                presentFragment(new AuroraSettingsActivity(AuroraCategory.AI));
++                break;
++            case ID_OPEN_GEMINI:
++                presentFragment(new GeminiSettingsActivity());
++                break;
 +            case ID_OLD_LOOK:
 +                toggleOnRestart(AuroraConfig.OLD_LOOK);
 +                break;
@@ -5795,10 +6114,10 @@ index 000000000..d4d7b70eb
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
 new file mode 100644
-index 000000000..5071bc184
+index 000000000..e0f3bf90d
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,322 @@
 +package org.telegram.ui.Aurora;
 +
 +import org.telegram.messenger.LocaleController;
@@ -5897,13 +6216,13 @@ index 000000000..5071bc184
 +        MORE_ACCOUNTS("До 5 акаунтів без Premium", "Up to 5 accounts without Premium"),
 +        MAX_ACCOUNTS("До 20 акаунтів", "Up to 20 accounts"),
 +        EXTRAS_INFO("Щоб випадковий дотик нічого не набрав і не надіслав: перед дзвінком, стікером чи GIF з’явиться запитання. "
-+                + "«Деталі» додає в меню довгого натискання на повідомлення ID, точний час, пересилання та редагування. "
-+                + "«До 5 акаунтів» дозволяє додати п’ятий акаунт у меню акаунтів (обмеження в 3 акаунти існує лише в застосунку). "
++                + "«Деталі» додає в меню довгого натискання на повідомлення ID, точний час, пересилання та редагування.",
++                "So that an accidental tap doesn't call or send anything: a question appears before a call, a sticker or a GIF. "
++                        + "\"Details\" adds ids, exact time, forwarding and editing info to the long-press menu of a message."),
++        ACCOUNTS_INFO("«До 5 акаунтів» дозволяє додати п’ятий акаунт у меню акаунтів (обмеження в 3 акаунти існує лише в застосунку). "
 +                + "«До 20 акаунтів» відкриває двадцять місць: кожен акаунт тримає власне з’єднання, тож чим їх більше, тим більше витрати батареї й пам’яті. "
 +                + "Якщо вимкнути перемикач, акаунти, що вже є, залишаться, лише нових додати не вийде.",
-+                "So that an accidental tap doesn't call or send anything: a question appears before a call, a sticker or a GIF. "
-+                        + "\"Details\" adds ids, exact time, forwarding and editing info to the long-press menu of a message. "
-+                        + "\"Up to 5 accounts\" lets you add a fifth account in the account menu (the limit of three exists only in the app). "
++                "\"Up to 5 accounts\" lets you add a fifth account in the account menu (the limit of three exists only in the app). "
 +                        + "\"Up to 20 accounts\" opens twenty places: every account keeps its own connection, so the more there are, the more battery and memory they use. "
 +                        + "If you turn the switch off, the accounts you have stay; you just cannot add new ones."),
 +
@@ -6021,6 +6340,25 @@ index 000000000..5071bc184
 +                        + "devices in the Devices list. The switch below only changes what this phone shows: for logins from this app, "
 +                        + "\"Aurora\" is written instead of the app name from my.telegram.org (for example dfgdfgdfg). Other devices keep "
 +                        + "the name set at my.telegram.org (API development tools)."),
++
++        CATEGORIES("Категорії", "Categories"),
++        CAT_GHOST("Режим привида", "Ghost mode"),
++        CAT_DELETED("Видалені та правки", "Deleted and edits"),
++        CAT_LOOK("Вигляд", "Look"),
++        CAT_CHAT("Чат і зручність", "Chat and convenience"),
++        CAT_ACCOUNTS("Акаунти та сеанси", "Accounts and sessions"),
++        CAT_AI("ШІ (Gemini)", "AI (Gemini)"),
++        CAT_ON("Увімкнено", "On"),
++        CAT_OFF("Вимкнено", "Off"),
++        HUB_INFO("Усе розкладено за темами. Праворуч видно, скільки перемикачів теми увімкнено.",
++                "Everything is sorted by topic. On the right you can see how many switches of the topic are on."),
++        HEADER_ACCOUNTS("Акаунти", "Accounts"),
++        HEADER_GEMINI("Gemini", "Gemini"),
++        GEMINI_SETTINGS("Налаштування Gemini", "Gemini settings"),
++        GEMINI_KEY_SET("Ключ є", "Key set"),
++        GEMINI_KEY_NONE("Немає ключа", "No key"),
++        GEMINI_INFO("Ключ, моделі та «Перевірити чат» налаштовуються на окремому екрані Gemini. Переклад чату працює лише з ключем.",
++                "The key, the models and \"Check the chat\" are set on the separate Gemini screen. Chat translation works only with a key."),
 +
 +        HEADER_LOOK("Вигляд і приватність", "Look and privacy"),
 +        HIDE_STORIES("Прибрати рядок історій", "Hide the stories row"),
