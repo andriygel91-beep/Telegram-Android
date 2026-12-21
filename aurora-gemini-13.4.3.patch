@@ -1478,7 +1478,7 @@ index e7805d341..9ab2773c7 100644
          }
          videoConvertQueue.clear();
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
-index 5e8a3a77a..3e42cc31b 100644
+index 5e8a3a77a..44eace29b 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
 @@ -87,6 +87,8 @@ import org.telegram.ui.ActionBar.ActionBarLayout;
@@ -1490,7 +1490,15 @@ index 5e8a3a77a..3e42cc31b 100644
  import org.telegram.ui.Business.QuickRepliesController;
  import org.telegram.ui.Cells.CheckBoxCell;
  import org.telegram.ui.ChatActivity;
-@@ -8648,7 +8650,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -1090,6 +1092,7 @@ public class MessagesController extends BaseController implements NotificationCe
+         public int maxId;
+         public int maxDate;
+         public long sendRequestTime;
++        public boolean auroraForce; // Aurora: "read when I write or react" tells the server although the ghost mode hides reading
+     }
+ 
+     public static class PrintingUser {
+@@ -8648,7 +8651,7 @@ public class MessagesController extends BaseController implements NotificationCe
          SimBindController.getInstance(currentAccount).onTimerTick();
  
          if (getUserConfig().isClientActivated()) {
@@ -1499,7 +1507,17 @@ index 5e8a3a77a..3e42cc31b 100644
                  if (ApplicationLoader.mainInterfacePausedStageQueueTime != 0 && Math.abs(ApplicationLoader.mainInterfacePausedStageQueueTime - System.currentTimeMillis()) > 1000) {
                      if (statusSettingState != 1 && (lastStatusUpdateTime == 0 || Math.abs(System.currentTimeMillis() - lastStatusUpdateTime) >= 55000 || offlineSent)) {
                          statusSettingState = 1;
-@@ -8673,7 +8675,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -8664,6 +8667,9 @@ public class MessagesController extends BaseController implements NotificationCe
+                                 lastStatusUpdateTime = System.currentTimeMillis();
+                                 offlineSent = false;
+                                 statusSettingState = 0;
++                                if (AuroraConfig.goOfflineAfterSend()) {
++                                    auroraGoOffline(); // Aurora: online only for a moment
++                                }
+                             } else {
+                                 if (lastStatusUpdateTime != 0) {
+                                     lastStatusUpdateTime += 5000;
+@@ -8673,7 +8679,7 @@ public class MessagesController extends BaseController implements NotificationCe
                          });
                      }
                  }
@@ -1508,7 +1526,7 @@ index 5e8a3a77a..3e42cc31b 100644
                  statusSettingState = 2;
                  if (statusRequest != 0) {
                      getConnectionsManager().cancelRequest(statusRequest, true);
-@@ -9519,6 +9521,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -9519,6 +9525,9 @@ public class MessagesController extends BaseController implements NotificationCe
      }
  
      public boolean sendTyping(long dialogId, long threadMsgId, int action, String emojicon, int classGuid) {
@@ -1518,7 +1536,7 @@ index 5e8a3a77a..3e42cc31b 100644
          if (action < 0 || action >= sendingTypings.length || dialogId == 0) {
              return false;
          }
-@@ -12573,6 +12578,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -12573,6 +12582,9 @@ public class MessagesController extends BaseController implements NotificationCe
          long dialogId = messageObject.getDialogId();
          getMessagesStorage().markMessagesContentAsRead(dialogId, arrayList, 0, 0);
          getNotificationCenter().postNotificationName(NotificationCenter.messagesReadContent, dialogId, arrayList);
@@ -1528,7 +1546,7 @@ index 5e8a3a77a..3e42cc31b 100644
          if (messageObject.getId() < 0) {
              markMessageAsRead(messageObject.getDialogId(), messageObject.messageOwner.random_id, Integer.MIN_VALUE);
          } else {
-@@ -12717,7 +12725,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -12717,7 +12729,9 @@ public class MessagesController extends BaseController implements NotificationCe
          }
          ArrayList<Long> randomIds = new ArrayList<>();
          randomIds.add(randomId);
@@ -1539,17 +1557,55 @@ index 5e8a3a77a..3e42cc31b 100644
          if (ttl > 0) {
              int time = getConnectionsManager().getCurrentTime();
              getMessagesStorage().createTaskForSecretChat(chat.id, time, time, 0, randomIds);
-@@ -12725,6 +12735,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -12725,6 +12739,9 @@ public class MessagesController extends BaseController implements NotificationCe
      }
  
      private void completeReadTask(ReadTask task) {
-+        if (AuroraConfig.noReadReceipts()) {
++        if (AuroraConfig.noReadReceipts() && !task.auroraForce) {
 +            return; // ghost mode: the chat is read on this device only
 +        }
          if (task.replyId != 0 && task.monoForumPeerId == 0) {
              TLRPC.TL_messages_readDiscussion req = new TLRPC.TL_messages_readDiscussion();
              req.msg_id = (int) task.replyId;
-@@ -14301,7 +14314,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -12777,6 +12794,37 @@ public class MessagesController extends BaseController implements NotificationCe
+         }
+     }
+ 
++    /**
++     * Aurora ("read when I write or react"): with the ghost mode on the chats are read on this device only; when the person
++     * writes or reacts, the server is told what has been read here (up to the place the person has already seen).
++     */
++    public void auroraReadNow(long dialogId) {
++        if (dialogId == 0 || DialogObject.isEncryptedDialog(dialogId) || DialogObject.isFolderDialogId(dialogId) || isForum(dialogId)) {
++            return;
++        }
++        Utilities.stageQueue.postRunnable(() -> {
++            final Integer max = dialogs_read_inbox_max.get(dialogId);
++            if (max == null || max <= 0) {
++                return;
++            }
++            final ReadTask task = new ReadTask();
++            task.dialogId = dialogId;
++            task.maxId = max;
++            task.auroraForce = true;
++            completeReadTask(task);
++        });
++    }
++
++    /** Aurora ("go offline automatically"): tells the server that the person is offline, without touching what the app itself thinks about its status. */
++    public void auroraGoOffline() {
++        if (!getUserConfig().isClientActivated()) {
++            return;
++        }
++        TL_account.updateStatus req = new TL_account.updateStatus();
++        req.offline = true;
++        getConnectionsManager().sendRequest(req, null);
++    }
++
+     private void checkReadTasks() {
+         long time = SystemClock.elapsedRealtime();
+         for (int a = 0, size = readTasks.size(); a < size; a++) {
+@@ -14301,7 +14349,7 @@ public class MessagesController extends BaseController implements NotificationCe
              req.token_type = SharedConfig.pushType;
              for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
                  UserConfig userConfig = UserConfig.getInstance(a);
@@ -1558,7 +1614,7 @@ index 5e8a3a77a..3e42cc31b 100644
                      req.other_uids.add(userConfig.getClientUserId());
                  }
              }
-@@ -14312,6 +14325,11 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -14312,6 +14360,11 @@ public class MessagesController extends BaseController implements NotificationCe
      }
  
      public void performLogout(int type) {
@@ -1570,7 +1626,7 @@ index 5e8a3a77a..3e42cc31b 100644
          if (type == 1) {
              GramWalletStorage.wipeForUser(ApplicationLoader.applicationContext, currentAccount, getUserConfig().getClientUserId());
              unregistedPush();
-@@ -14390,7 +14408,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -14390,7 +14443,7 @@ public class MessagesController extends BaseController implements NotificationCe
          req.secret = SharedConfig.pushAuthKey;
          for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
              UserConfig userConfig = UserConfig.getInstance(a);
@@ -1579,7 +1635,7 @@ index 5e8a3a77a..3e42cc31b 100644
                  long uid = userConfig.getClientUserId();
                  req.other_uids.add(uid);
                  if (BuildVars.LOGS_ENABLED) {
-@@ -17039,15 +17057,17 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -17039,15 +17092,17 @@ public class MessagesController extends BaseController implements NotificationCe
                  dialogs_read_outbox_max.put(dialogId, Math.max(value, update.max_id));
              } else if (baseUpdate instanceof TL_update.TL_updateDeleteMessages) {
                  TL_update.TL_updateDeleteMessages update = (TL_update.TL_updateDeleteMessages) baseUpdate;
@@ -1605,7 +1661,7 @@ index 5e8a3a77a..3e42cc31b 100644
              } else if (baseUpdate instanceof TL_update.TL_updateDeleteQuickReplyMessages) {
                  TL_update.TL_updateDeleteQuickReplyMessages update = (TL_update.TL_updateDeleteQuickReplyMessages) baseUpdate;
                  if (deletedQuickReplyMessages == null) {
-@@ -17569,16 +17589,18 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -17569,16 +17624,18 @@ public class MessagesController extends BaseController implements NotificationCe
                  if (BuildVars.LOGS_ENABLED) {
                      FileLog.d(baseUpdate + " channelId = " + update.channel_id);
                  }
@@ -1633,7 +1689,7 @@ index 5e8a3a77a..3e42cc31b 100644
              } else if (baseUpdate instanceof TL_update.TL_updateChannel) {
                  if (BuildVars.LOGS_ENABLED) {
                      TL_update.TL_updateChannel update = (TL_update.TL_updateChannel) baseUpdate;
-@@ -18079,6 +18101,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -18079,6 +18136,7 @@ public class MessagesController extends BaseController implements NotificationCe
                  for (int a = 0, size2 = messageObjects.size(); a < size2; a++) {
                      messagesRes.messages.add(messageObjects.get(a).messageOwner);
                  }
@@ -1641,7 +1697,7 @@ index 5e8a3a77a..3e42cc31b 100644
                  getMessagesStorage().putMessages(messagesRes, editingMessages.keyAt(b), -2, 0, false, 0, 0);
              }
              LongSparseArray<ArrayList<MessageObject>> editingMessagesFinal = editingMessages;
-@@ -19904,6 +19927,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -19904,6 +19962,9 @@ public class MessagesController extends BaseController implements NotificationCe
      }
  
      public SponsoredMessagesInfo getSponsoredMessages(long dialogId) {
@@ -1697,6 +1753,42 @@ index d63cdf50c..39fe3eab3 100644
                                      UserConfig.getInstance(accountFinal).clearConfig();
                                      MessagesController.getInstance(accountFinal).performLogout(0);
                                  }
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+index d667d9c4b..e08a954e4 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+@@ -2247,6 +2247,15 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+         if (messages == null || messages.isEmpty()) {
+             return 0;
+         }
++        {
++            // Aurora: ghost mode, forwards go without sound / with a delay too (the parameters stay as they are: lambdas below use them)
++            final boolean auroraNotify = org.telegram.ui.Aurora.AuroraSend.forwardNotify(notify);
++            final int auroraSchedule = org.telegram.ui.Aurora.AuroraSend.forwardSchedule(currentAccount, peer, scheduleDate, payStars);
++            if (auroraNotify != notify || auroraSchedule != scheduleDate) {
++                return sendMessage(messages, peer, forwardFromMyName, hideCaption, auroraNotify, auroraSchedule, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, payStars, monoForumPeerId, suggestionParams);
++            }
++            org.telegram.ui.Aurora.AuroraGhost.afterAction(currentAccount, peer);
++        }
+         int sendResult = 0;
+         long myId = getUserConfig().getClientUserId();
+         boolean isChannel = false;
+@@ -4002,6 +4011,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+         if (messageObject == null || parentFragment == null) {
+             return;
+         }
++        org.telegram.ui.Aurora.AuroraGhost.afterAction(currentAccount, messageObject.getDialogId()); // Aurora: ghost mode, read/offline when the person reacts
+         TLRPC.TL_messages_sendReaction req = new TLRPC.TL_messages_sendReaction();
+         if (messageObject.messageOwner.isThreadMessage && messageObject.messageOwner.fwd_from != null) {
+             req.peer = getMessagesController().getInputPeer(messageObject.getFromChatId());
+@@ -4439,6 +4449,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+     }
+ 
+     public void sendMessage(SendMessageParams sendMessageParams) {
++        org.telegram.ui.Aurora.AuroraSend.prepare(currentAccount, sendMessageParams); // Aurora: ghost mode (no sound, delay, offline, read)
+         final SendMessageChatArguments sendMessageChatArguments = sendMessageParams.sendMessageChatArguments != null ?
+                 sendMessageParams.sendMessageChatArguments : SendMessageChatArguments.EMPTY;
+         String message = sendMessageParams.message;
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/StopLiveLocationReceiver.java b/TMessagesProj/src/main/java/org/telegram/messenger/StopLiveLocationReceiver.java
 index 1901d86b4..a1a4f4ac7 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/StopLiveLocationReceiver.java
@@ -2334,10 +2426,10 @@ index 000000000..d0a25b932
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraCategory.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraCategory.java
 new file mode 100644
-index 000000000..bd7432cbc
+index 000000000..4afbfe87a
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraCategory.java
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,110 @@
 +package org.telegram.ui.Aurora;
 +
 +import org.telegram.ui.Aurora.AuroraText.T;
@@ -2398,7 +2490,8 @@ index 000000000..bd7432cbc
 +    private static Flag[] flags(int category) {
 +        switch (valid(category)) {
 +            case GHOST:
-+                return new Flag[]{AuroraConfig::noReadReceipts, AuroraConfig::noTyping, AuroraConfig::hideOnline, AuroraConfig::noStoryViews};
++                return new Flag[]{AuroraConfig::noReadReceipts, AuroraConfig::noTyping, AuroraConfig::hideOnline, AuroraConfig::noStoryViews,
++                        AuroraConfig::goOfflineAfterSend, AuroraConfig::readOnInteract, AuroraConfig::sendSilent, AuroraConfig::scheduleSend};
 +            case DELETED:
 +                return new Flag[]{AuroraConfig::keepDeleted, AuroraConfig::editHistory};
 +            case LOOK:
@@ -2410,7 +2503,7 @@ index 000000000..bd7432cbc
 +                return new Flag[]{AuroraConfig::moreAccounts, AuroraConfig::maxAccounts, AuroraConfig::viewOnlyMode, AuroraConfig::sessionLabel,
 +                        () -> !AuroraSessions.deviceName().isEmpty()};
 +            case AI:
-+                return new Flag[]{AuroraConfig::autoTranslate};
++                return new Flag[]{AuroraTranslate::enabled}; // the same value the switch on the screen shows (needs a key and consent too)
 +            default:
 +                return new Flag[0];
 +        }
@@ -2449,10 +2542,10 @@ index 000000000..bd7432cbc
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
 new file mode 100644
-index 000000000..3dff08224
+index 000000000..679840ad6
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,479 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.content.Context;
@@ -2462,7 +2555,9 @@ index 000000000..3dff08224
 +
 +/**
 + * Switches of the Aurora extras. Everything is OFF until the person turns it on in Settings → Aurora
-+ * (the one exception is {@link #viewOnlyMode()}, which only protects data and is ON).
++ * (the exceptions are {@link #viewOnlyMode()}, which only protects data, {@link #sessionLabel()}, a line of text the
++ * person asked for, and the two header buttons {@link #ghostButton()} and {@link #geminiButton()}, which the person
++ * asked to have in plain sight: all four are ON).
 + * <p>
 + * The getters are called from hot paths (typing, read tasks, message cells), so they only read an
 + * in-memory preferences map and never throw: if the preferences cannot be opened the feature stays off.
@@ -2494,6 +2589,12 @@ index 000000000..3dff08224
 +    public static final String FANCY_TEXT = "fancy_text";
 +    public static final String VIEW_ONLY = "view_only_session";
 +    public static final String SESSION_LABEL = "session_label";
++    public static final String GHOST_OFFLINE = "ghost_offline";
++    public static final String READ_ON_INTERACT = "read_on_interact";
++    public static final String SEND_SILENT = "send_silent";
++    public static final String SCHEDULE_SEND = "schedule_send";
++    public static final String GHOST_BUTTON = "ghost_button";
++    public static final String GEMINI_BUTTON = "gemini_button";
 +
 +    private static final String STICKER_PERCENT = "sticker_percent";
 +    private static final String DELETED_STYLE = "deleted_style";
@@ -2569,6 +2670,44 @@ index 000000000..3dff08224
 +    /** Do not tell the author that I watched their story. */
 +    public static boolean noStoryViews() {
 +        return get(GHOST_STORIES);
++    }
++
++    /** After a message is sent, go offline at once (the server shows a sender as online for a while). */
++    public static boolean goOfflineAfterSend() {
++        return get(GHOST_OFFLINE);
++    }
++
++    /** With "do not tell that I read": mark a chat as read when I send a message or react in it. */
++    public static boolean readOnInteract() {
++        return get(READ_ON_INTERACT);
++    }
++
++    /** Send every new message without a notification sound for the receiver. */
++    public static boolean sendSilent() {
++        return get(SEND_SILENT);
++    }
++
++    /** Send new messages as scheduled ones, about twelve seconds later, so that sending does not show me as online. */
++    public static boolean scheduleSend() {
++        return get(SCHEDULE_SEND);
++    }
++
++    /** The ghost button in the header of the chat list. ON until the person turns it off. */
++    public static boolean ghostButton() {
++        try {
++            return prefs().getBoolean(GHOST_BUTTON, true);
++        } catch (Throwable ignore) {
++            return true;
++        }
++    }
++
++    /** The Gemini button in the header of a chat. ON until the person turns it off. */
++    public static boolean geminiButton() {
++        try {
++            return prefs().getBoolean(GEMINI_BUTTON, true);
++        } catch (Throwable ignore) {
++            return true;
++        }
 +    }
 +
 +    /** Do not request sponsored messages (chats, bots, search, video). */
@@ -2811,16 +2950,70 @@ index 000000000..3dff08224
 +        }
 +    }
 +
-+    /** True when every part of the ghost mode is on. */
-+    public static boolean ghostAll() {
-+        return noReadReceipts() && noTyping() && hideOnline() && noStoryViews();
++    /** The five parts the main ghost switch (and the ghost button in the chat list) turns on and off together. */
++    static final String[] GHOST_PARTS = {GHOST_READ, GHOST_TYPING, GHOST_ONLINE, GHOST_STORIES, GHOST_OFFLINE};
++
++    private static final String GHOST_LOCK_PREFIX = "ghost_lock_";
++
++    /** A part the person pinned (long press): the main ghost switch leaves it as it is. */
++    public static boolean ghostLocked(String key) {
++        return get(GHOST_LOCK_PREFIX + key);
 +    }
 +
++    public static void setGhostLocked(String key, boolean value) {
++        set(GHOST_LOCK_PREFIX + key, value);
++    }
++
++    /** True when every part of the ghost mode that is not pinned is on (and at least one part is not pinned). */
++    public static boolean ghostAll() {
++        boolean any = false;
++        for (String key : GHOST_PARTS) {
++            if (ghostLocked(key)) {
++                continue;
++            }
++            any = true;
++            if (!get(key)) {
++                return false;
++            }
++        }
++        return any;
++    }
++
++    /** True when at least one part of the ghost mode is on. */
++    public static boolean ghostAny() {
++        for (String key : GHOST_PARTS) {
++            if (get(key)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /**
++     * What the ghost button in the chat list shows: on while any part that the button can change (not pinned) is on.
++     * When every part is pinned the button changes nothing, so it shows what the parts say.
++     */
++    public static boolean ghostActive() {
++        boolean free = false;
++        for (String key : GHOST_PARTS) {
++            if (ghostLocked(key)) {
++                continue;
++            }
++            free = true;
++            if (get(key)) {
++                return true;
++            }
++        }
++        return !free && ghostAny();
++    }
++
++    /** Turns the parts of the ghost mode on or off together; the pinned ones keep what they have. */
 +    public static void setGhostAll(boolean value) {
-+        set(GHOST_READ, value);
-+        set(GHOST_TYPING, value);
-+        set(GHOST_ONLINE, value);
-+        set(GHOST_STORIES, value);
++        for (String key : GHOST_PARTS) {
++            if (!ghostLocked(key)) {
++                set(key, value);
++            }
++        }
 +    }
 +
 +    /** The person has read the warning about Telegram's API terms and accepted it. */
@@ -4021,10 +4214,10 @@ index 000000000..7c97d60ef
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraEdits.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraEdits.java
 new file mode 100644
-index 000000000..f6af040b0
+index 000000000..8a7e724c7
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraEdits.java
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,276 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.content.Context;
@@ -4070,6 +4263,11 @@ index 000000000..f6af040b0
 +
 +    private static volatile AuroraEditStore store;
 +
++    /** How many edits each way of keeping the old text has seen since the app started (shown when a message has no history). */
++    private static volatile int seenUpdates;
++    private static volatile int seenDatabase;
++    private static volatile int seenScreen;
++
 +    private AuroraEdits() {
 +    }
 +
@@ -4112,6 +4310,7 @@ index 000000000..f6af040b0
 +                messages.add(message);
 +            }
 +            if (!messages.isEmpty()) {
++                seenUpdates += messages.size();
 +                storage.getStorageQueue().postRunnable(() -> readOldTexts(storage, account, dialogId, messages));
 +            }
 +        } catch (Throwable ignore) {
@@ -4145,6 +4344,7 @@ index 000000000..f6af040b0
 +                        final TLRPC.Message old = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
 +                        data.reuse();
 +                        if (old != null) {
++                            seenDatabase++;
 +                            record(account, dialogId, message, old);
 +                        }
 +                    }
@@ -4170,6 +4370,49 @@ index 000000000..f6af040b0
 +        store().add(key(account, dialogId, edited.id), since * 1000L, text);
 +    }
 +
++    /**
++     * A second way to keep the old text: the chat screen swaps an edited message for its new copy, and the old copy still has the
++     * text from before. The store ignores a version it already has, so the two ways never double a version.
++     */
++    public static void observe(MessageObject old, MessageObject now) {
++        if (old == null || now == null || !AuroraConfig.editHistory()) {
++            return;
++        }
++        try {
++            final TLRPC.Message before = old.messageOwner;
++            final TLRPC.Message after = now.messageOwner;
++            if (before == null || after == null || after.id <= 0 || before.id != after.id || after.via_bot_id != 0) {
++                return;
++            }
++            if (after.edit_date <= before.edit_date) {
++                return; // not an edit: the time of the last edit has not moved
++            }
++            final String text = before.message;
++            if (text == null || text.isEmpty() || text.equals(after.message == null ? "" : after.message)) {
++                return;
++            }
++            final long dialogId = now.getDialogId();
++            if (sentByBot(MessagesController.getInstance(now.currentAccount), dialogId, after)) {
++                return;
++            }
++            seenScreen++;
++            final int since = before.edit_date > 0 ? before.edit_date : before.date;
++            store().add(key(now.currentAccount, dialogId, after.id), since * 1000L, text.length() > MAX_TEXT ? text.substring(0, MAX_TEXT) : text);
++        } catch (Throwable ignore) {
++            // the chat must never break because of the history
++        }
++    }
++
++    /** The message was edited (somebody changed it after it was sent). */
++    static boolean isEdited(MessageObject message) {
++        return message != null && message.messageOwner != null && message.messageOwner.edit_date > 0;
++    }
++
++    /** The menu entry is there for every edited message when the history is on, also when no earlier version was kept (the dialog then says why). */
++    public static boolean available(MessageObject message) {
++        return AuroraConfig.editHistory() && message != null && message.messageOwner != null && (isEdited(message) || count(message) > 0);
++    }
++
 +    /** How many earlier versions of the message are stored. */
 +    public static int count(MessageObject message) {
 +        if (message == null || message.messageOwner == null) {
@@ -4183,7 +4426,8 @@ index 000000000..f6af040b0
 +    }
 +
 +    public static String menuTitle(MessageObject message) {
-+        return AuroraText.f(T.EDIT_MENU, count(message));
++        final int count = count(message);
++        return count > 0 ? AuroraText.f(T.EDIT_MENU, count) : AuroraText.t(T.EDIT_TITLE);
 +    }
 +
 +    public static int total() {
@@ -4230,6 +4474,10 @@ index 000000000..f6af040b0
 +        final TLRPC.Message m = message.messageOwner;
 +        final List<AuroraEditStore.Version> versions = store().versions(key(message.currentAccount, message.getDialogId(), message.getId()));
 +        final StringBuilder sb = new StringBuilder();
++        if (versions.isEmpty()) {
++            sb.append(AuroraText.t(T.EDIT_NONE)).append("\n[upd ").append(seenUpdates).append(", db ").append(seenDatabase).append(", ui ").append(seenScreen)
++                    .append("]\n\n");
++        }
 +        for (int i = 0; i < versions.size(); i++) {
 +            final AuroraEditStore.Version version = versions.get(i);
 +            sb.append(AuroraText.f(T.EDIT_VERSION, i + 1, time(version.time))).append('\n').append(version.text).append("\n\n");
@@ -4815,6 +5063,334 @@ index 000000000..540c73bf6
 +        return clusters;
 +    }
 +}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGemini.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGemini.java
+new file mode 100644
+index 000000000..034d8f216
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGemini.java
+@@ -0,0 +1,217 @@
++package org.telegram.ui.Aurora;
++
++import android.app.Activity;
++import android.text.TextUtils;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.LocaleController;
++import org.telegram.messenger.MessageObject;
++import org.telegram.messenger.MessagesController;
++import org.telegram.messenger.R;
++import org.telegram.messenger.TranslateController;
++import org.telegram.messenger.UserConfig;
++import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.ActionBar.BaseFragment;
++import org.telegram.ui.Aurora.AuroraText.T;
++import org.telegram.ui.Components.BulletinFactory;
++import org.telegram.ui.Gemini.GeminiConfig;
++import org.telegram.ui.Gemini.GeminiSettingsActivity;
++
++import java.util.Collections;
++
++/**
++ * The quick Gemini buttons in a chat: "Translate chat" in the chat menu and behind the sparkles icon at the top of the chat,
++ * and "Translate (Gemini)" in the menu of a single message.
++ * <p>
++ * Nothing is sent to Google before the person has pressed one of these buttons, has added a Gemini key and has accepted
++ * the consent dialog (the same two questions as the switch in Settings -> Aurora, asked here on the spot).
++ * Secret chats and chats with restricted copying are never sent to Gemini, like the "Check chat" button.
++ */
++public final class AuroraGemini {
++
++    private AuroraGemini() {
++    }
++
++    /** The title of the chat menu item: "Translate chat (Gemini)", or "Show the original chat" while the chat is translated. */
++    public static String menuTitle(int account, long dialogId) {
++        return isTranslating(account, dialogId) ? AuroraText.t(T.TRANSLATE_MENU_OFF) : AuroraText.t(T.TRANSLATE_MENU);
++    }
++
++    private static boolean isTranslating(int account, long dialogId) {
++        try {
++            return dialogId != 0 && MessagesController.getInstance(account).getTranslateController().isTranslatingDialog(dialogId);
++        } catch (Throwable ignore) {
++            return false;
++        }
++    }
++
++    /**
++     * The chat menu item: turns the translation of this chat on (the setup questions come first, when they are still open)
++     * or back off. {@code refresh} is called on the UI thread when the state of the chat may have changed.
++     */
++    public static void translateChat(BaseFragment fragment, long dialogId, boolean secret, Runnable refresh) {
++        final Activity activity = fragment == null ? null : fragment.getParentActivity();
++        if (activity == null || dialogId == 0) {
++            return;
++        }
++        final MessagesController controller = fragment.getMessagesController();
++        if (secret) {
++            BulletinFactory.of(fragment).createErrorBulletin(AuroraText.t(T.TRANSLATE_SECRET)).show();
++            return;
++        }
++        if (controller.isPeerNoForwards(dialogId)) {
++            BulletinFactory.of(fragment).createErrorBulletin(AuroraText.t(T.TRANSLATE_PROTECTED)).show();
++            return;
++        }
++        final int account = fragment.getCurrentAccount();
++        if (isTranslating(account, dialogId)) {
++            // already translated: the same item shows the original again, no questions needed
++            switchChat(fragment, dialogId, false, refresh);
++            return;
++        }
++        if (UserConfig.getInstance(account).isPremium()) {
++            // Telegram translates for Premium by itself: no key and no consent for Gemini needed
++            switchChat(fragment, dialogId, true, refresh);
++            return;
++        }
++        ensureSetup(fragment, true, () -> switchChat(fragment, dialogId, true, refresh));
++    }
++
++    private static void switchChat(BaseFragment fragment, long dialogId, boolean on, Runnable refresh) {
++        try {
++            final TranslateController translate = fragment.getMessagesController().getTranslateController();
++            if (on && !translate.isChatTranslateEnabled()) {
++                // the "Translate button" was turned off in Telegram's own language settings: asking for the translation turns it on again
++                translate.setChatTranslateEnabled(true);
++            }
++            if (on) {
++                translate.setHideTranslateDialog(dialogId, false, true);
++                translate.toggleTranslatingDialog(dialogId, true);
++            } else {
++                translate.toggleTranslatingDialog(dialogId, false);
++            }
++            if (on && !translate.isTranslatingDialog(dialogId)) {
++                BulletinFactory.of(fragment).createErrorBulletin(AuroraText.t(T.TRANSLATE_UNAVAILABLE)).show();
++            }
++        } catch (Throwable ignore) {
++            BulletinFactory.of(fragment).createErrorBulletin(AuroraText.t(T.TRANSLATE_UNAVAILABLE)).show();
++        }
++        if (refresh != null) {
++            refresh.run();
++        }
++    }
++
++    /**
++     * Gemini needs a key and the person's consent before anything is sent. Calls {@code then} once both are in place.
++     * {@code switchOn} also turns on the "translate chats" switch of Settings -> Aurora: that switch is what lets
++     * Telegram's translate bar and its per-chat switch use Gemini without Premium.
++     */
++    private static void ensureSetup(BaseFragment fragment, boolean switchOn, Runnable then) {
++        final Activity activity = fragment.getParentActivity();
++        if (activity == null) {
++            return;
++        }
++        if (!GeminiConfig.hasApiKey()) {
++            final AlertDialog.Builder builder = new AlertDialog.Builder(activity, fragment.getResourceProvider());
++            builder.setTitle(AuroraText.t(T.TRANSLATE_NEEDS_KEY_TITLE));
++            builder.setMessage(AuroraText.t(T.TRANSLATE_NEEDS_KEY));
++            builder.setPositiveButton(AuroraText.t(T.TRANSLATE_OPEN_GEMINI), (dialog, which) -> fragment.presentFragment(new GeminiSettingsActivity()));
++            builder.setNegativeButton(AuroraText.t(T.CANCEL), null);
++            fragment.showDialog(builder.create());
++            return;
++        }
++        if (!AuroraConfig.translateConsent()) {
++            final AlertDialog.Builder builder = new AlertDialog.Builder(activity, fragment.getResourceProvider());
++            builder.setTitle(AuroraText.t(T.TRANSLATE_CONSENT_TITLE));
++            builder.setMessage(AuroraText.t(T.TRANSLATE_CONSENT));
++            builder.setPositiveButton(AuroraText.t(T.RISK_OK), (dialog, which) -> {
++                AuroraConfig.setTranslateConsent();
++                if (switchOn) {
++                    AuroraConfig.set(AuroraConfig.AUTO_TRANSLATE, true);
++                }
++                then.run();
++            });
++            builder.setNegativeButton(AuroraText.t(T.CANCEL), null);
++            fragment.showDialog(builder.create());
++            return;
++        }
++        if (switchOn && !AuroraConfig.autoTranslate()) {
++            AuroraConfig.set(AuroraConfig.AUTO_TRANSLATE, true);
++        }
++        then.run();
++    }
++
++    /** The message has text that can be sent to Gemini from the message menu. */
++    public static boolean canTranslate(MessageObject message, boolean restricted, boolean secret) {
++        try {
++            return AuroraConfig.geminiButton() && !restricted && !secret && message != null && message.messageOwner != null
++                    && message.getId() != 0 && !message.isSponsored() && !TextUtils.isEmpty(message.messageOwner.message);
++        } catch (Throwable ignore) {
++            return false;
++        }
++    }
++
++    /** The message menu item: shows the translation of one message in a window, with a button to copy it. */
++    public static void translateMessage(BaseFragment fragment, MessageObject message) {
++        final Activity activity = fragment == null ? null : fragment.getParentActivity();
++        if (activity == null || message == null || message.messageOwner == null) {
++            return;
++        }
++        final String text = message.messageOwner.message == null ? "" : message.messageOwner.message.trim();
++        if (text.isEmpty()) {
++            BulletinFactory.of(fragment).createErrorBulletin(AuroraText.t(T.TRANSLATE_EMPTY)).show();
++            return;
++        }
++        ensureSetup(fragment, false, () -> runMessage(fragment, message, text));
++    }
++
++    private static void runMessage(BaseFragment fragment, MessageObject message, String text) {
++        final Activity activity = fragment.getParentActivity();
++        if (activity == null) {
++            return;
++        }
++        final String language;
++        try {
++            language = fragment.getMessagesController().getTranslateController().getDialogTranslateTo(message.getDialogId());
++        } catch (Throwable e) {
++            BulletinFactory.of(fragment).createErrorBulletin(AuroraText.t(T.TRANSLATE_UNAVAILABLE)).show();
++            return;
++        }
++        final boolean[] cancelled = {false};
++        final AlertDialog progress = new AlertDialog(activity, AlertDialog.ALERT_TYPE_SPINNER);
++        progress.setOnCancelListener(dialog -> cancelled[0] = true);
++        fragment.showDialog(progress);
++        AuroraTranslate.translate(Collections.singletonList(text), language, (texts, error) -> {
++            try {
++                progress.dismiss();
++            } catch (Throwable ignore) {
++            }
++            if (cancelled[0] || fragment.getParentActivity() == null) {
++                return;
++            }
++            final String result = texts != null && texts.length > 0 ? texts[0] : null;
++            if (error != null || TextUtils.isEmpty(result)) {
++                BulletinFactory.of(fragment).createErrorBulletin(error != null ? error : AuroraText.t(T.TRANSLATE_FAILED)).show();
++                return;
++            }
++            showResult(fragment, result);
++        });
++    }
++
++    private static void showResult(BaseFragment fragment, String result) {
++        final Activity activity = fragment.getParentActivity();
++        if (activity == null) {
++            return;
++        }
++        final AlertDialog.Builder builder = new AlertDialog.Builder(activity, fragment.getResourceProvider());
++        builder.setTitle(AuroraText.t(T.TRANSLATE_MSG_TITLE));
++        builder.setMessage(result);
++        builder.setPositiveButton(AuroraText.t(T.DETAILS_COPY), (dialog, which) -> {
++            if (AndroidUtilities.addToClipboard(result)) {
++                BulletinFactory.of(fragment).createCopyBulletin(AuroraText.t(T.DETAILS_COPIED)).show();
++            }
++        });
++        builder.setNegativeButton(LocaleController.getString(R.string.Close), null);
++        fragment.showDialog(builder.create());
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGhost.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGhost.java
+new file mode 100644
+index 000000000..55db6f8be
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGhost.java
+@@ -0,0 +1,99 @@
++package org.telegram.ui.Aurora;
++
++import android.app.Activity;
++import android.util.SparseArray;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.MessagesController;
++import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.ActionBar.BaseFragment;
++import org.telegram.ui.Aurora.AuroraText.T;
++import org.telegram.ui.Components.BulletinFactory;
++
++/**
++ * The parts of the ghost mode that need a hook where the person sends something: right after a message or a reaction the app
++ * can tell Telegram that the person is offline ("go offline automatically"), and can tell the server what the person has
++ * already seen in that chat although the ghost mode hides reading ("read when I write or react").
++ * Every part does nothing unless its own switch is on.
++ */
++public final class AuroraGhost {
++
++    /** The pause after the last message or reaction before the offline status goes out: a burst of messages sends it once. */
++    static final long OFFLINE_DELAY_MS = 2000;
++
++    /** The waiting offline status of every account (touched on the main thread only). */
++    private static final SparseArray<Runnable> offlineTasks = new SparseArray<>();
++
++    private AuroraGhost() {
++    }
++
++    /** The person has sent a message or set a reaction in a chat. */
++    public static void afterAction(int account, long dialogId) {
++        try {
++            if (dialogId != 0 && AuroraConfig.readOnInteract() && AuroraConfig.noReadReceipts()) {
++                MessagesController.getInstance(account).auroraReadNow(dialogId);
++            }
++            if (AuroraConfig.goOfflineAfterSend()) {
++                scheduleOffline(account);
++            }
++        } catch (Throwable ignore) {
++        }
++    }
++
++    /**
++     * The ghost button in the chat list: one tap turns the parts of the ghost mode on or off together (the pinned ones stay as they are).
++     * The first time something is turned on, the warning of the settings screen comes first. {@code done} runs after the change.
++     */
++    public static void toggleFromList(BaseFragment fragment, Runnable done) {
++        final Activity activity = fragment == null ? null : fragment.getParentActivity();
++        if (activity == null) {
++            return;
++        }
++        final boolean turnOn = !AuroraConfig.ghostActive();
++        if (turnOn && !AuroraConfig.isRiskAcknowledged()) {
++            final AlertDialog.Builder builder = new AlertDialog.Builder(activity, fragment.getResourceProvider());
++            builder.setTitle(AuroraText.t(T.RISK_TITLE));
++            builder.setMessage(AuroraText.t(T.RISK_TEXT));
++            builder.setPositiveButton(AuroraText.t(T.RISK_OK), (dialog, which) -> {
++                AuroraConfig.setRiskAcknowledged();
++                apply(fragment, true, done);
++            });
++            builder.setNegativeButton(AuroraText.t(T.CANCEL), null);
++            fragment.showDialog(builder.create());
++            return;
++        }
++        apply(fragment, turnOn, done);
++    }
++
++    private static void apply(BaseFragment fragment, boolean turnOn, Runnable done) {
++        AuroraConfig.setGhostAll(turnOn);
++        BulletinFactory.of(fragment).createSuccessBulletin(AuroraText.t(AuroraConfig.ghostActive() ? T.GHOST_ON_NOW : T.GHOST_OFF_NOW)).show();
++        if (done != null) {
++            done.run();
++        }
++    }
++
++    private static void scheduleOffline(final int account) {
++        AndroidUtilities.runOnUIThread(new Runnable() {
++            @Override
++            public void run() {
++                final Runnable old = offlineTasks.get(account);
++                if (old != null) {
++                    AndroidUtilities.cancelRunOnUIThread(old);
++                }
++                final Runnable task = new Runnable() {
++                    @Override
++                    public void run() {
++                        offlineTasks.remove(account);
++                        try {
++                            MessagesController.getInstance(account).auroraGoOffline();
++                        } catch (Throwable ignore) {
++                        }
++                    }
++                };
++                offlineTasks.put(account, task);
++                AndroidUtilities.runOnUIThread(task, OFFLINE_DELAY_MS);
++            }
++        });
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraHeaderView.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraHeaderView.java
 new file mode 100644
 index 000000000..754b0c111
@@ -4900,6 +5476,451 @@ index 000000000..754b0c111
 +        } catch (Throwable ignore) {
 +            return BuildVars.BUILD_VERSION_STRING;
 +        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLangIndex.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLangIndex.java
+new file mode 100644
+index 000000000..055df1424
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLangIndex.java
+@@ -0,0 +1,35 @@
++package org.telegram.ui.Aurora;
++
++/** The languages that have a table of texts besides Ukrainian and English. Written together with the AuroraLang* classes. */
++final class AuroraLangIndex {
++
++    private AuroraLangIndex() {
++    }
++
++    static boolean has(String language) {
++        switch (language) {
++            case "ru":
++                return true;
++            default:
++                return false;
++        }
++    }
++
++    static String[] aurora(String language) {
++        switch (language) {
++            case "ru":
++                return AuroraLangRu.AURORA;
++            default:
++                return null;
++        }
++    }
++
++    static String[] gemini(String language) {
++        switch (language) {
++            case "ru":
++                return AuroraLangRu.GEMINI;
++            default:
++                return null;
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLangRu.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLangRu.java
+new file mode 100644
+index 000000000..845ddd513
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLangRu.java
+@@ -0,0 +1,274 @@
++package org.telegram.ui.Aurora;
++
++/**
++ * Russian texts of Aurora and of the "Check chat" feature, see {@link AuroraLanguage}. Pairs: the name of the text, the text.
++ */
++final class AuroraLangRu {
++
++    private AuroraLangRu() {
++    }
++
++    static final String[] AURORA = {
++            "ROW_TITLE", "Aurora",
++            "ROW_INFO", "Режим призрака, перевод, без рекламы, удобства",
++            "TITLE", "Aurora",
++            "HEADER_GHOST", "Режим призрака",
++            "GHOST_ALL", "Режим призрака",
++            "GHOST_READ", "Не сообщать, что я прочитал",
++            "GHOST_TYPING", "Не показывать «печатает…»",
++            "GHOST_ONLINE", "Не показывать, что я в сети",
++            "GHOST_STORIES", "Скрыть просмотр историй",
++            "GHOST_INFO", "Собеседник не увидит, что вы прочитали его сообщения, печатаете ответ, были в сети или смотрели его историю. Для сервера эти чаты остаются непрочитанными (и на других ваших устройствах). Чтобы прочитать по-настоящему, выключите переключатель.",
++            "GHOST_OFFLINE", "Выходить из сети автоматически",
++            "READ_ON_INTERACT", "Читать, когда я пишу или реагирую",
++            "SEND_SILENT", "Отправлять без звука",
++            "SCHEDULE_SEND", "Отложенная отправка",
++            "GHOST_EXTRA_INFO", "«Выходить из сети автоматически»: сразу после ваших сообщений приложение сообщает Telegram, что вы вышли из сети. «Читать, когда я пишу или реагирую»: когда вы отправляете сообщение или ставите реакцию, в этом чате прочитанным становится всё, что вы уже видели. «Отправлять без звука»: собеседник не получит звукового уведомления. «Отложенная отправка»: сообщения уходят как запланированные и приходят примерно через 12 секунд (файлы — через 30); не включайте при слабой связи. Долгое нажатие на пункт призрака закрепляет его: главный переключатель его не меняет.",
++            "GHOST_BUTTON", "Кнопка призрака в списке чатов",
++            "GHOST_BUTTON_DESC", "Режим призрака",
++            "GHOST_ON_NOW", "Режим призрака включён",
++            "GHOST_OFF_NOW", "Режим призрака выключен",
++            "GHOST_PINNED", "Закреплено: главный переключатель этот пункт не меняет",
++            "GHOST_UNPINNED", "Откреплено",
++            "HEADER_ADS", "Реклама",
++            "HIDE_ADS", "Скрыть рекламу",
++            "ADS_INFO", "Не загружать рекламные сообщения в каналах и ботах, в поиске и в видео. Применяется после повторного открытия чата.",
++            "HEADER_DELETED", "Удалённые и изменённые сообщения",
++            "KEEP_DELETED", "Сохранять удалённые сообщения",
++            "KEEP_INFO", "Если собеседник или администратор удалит сообщение, оно останется у вас: рядом со временем появится плашка 🗑 «удалено», а пузырь будет подсвечен (вид можно изменить выше). Отметка появляется сразу, даже когда чат открыт. Сообщения, удалённые до включения функции, вернуть нельзя. «История изменений» запоминает прежний текст сообщений, которые отредактируют позже (только правки, пришедшие после включения; чаты с ботами пропускаются): в меню по долгому нажатию появится «История изменений». Всё хранится только на этом устройстве.",
++            "CLEAR_MARKS", "Сбросить отметки 🗑",
++            "MARKS_CLEARED", "Отметки сброшены",
++            "DELETED_STYLE", "Вид отметки",
++            "STYLE_BADGE_TINT", "Плашка и подсветка",
++            "STYLE_BADGE", "Только плашка",
++            "STYLE_ICON", "Только значок",
++            "STYLE_TINT", "Только подсветка",
++            "DELETED_WORD", "удалено",
++            "EDIT_HISTORY", "История изменений сообщений",
++            "CLEAR_EDITS", "Стереть историю изменений",
++            "EDITS_CLEARED", "История изменений стёрта",
++            "EDIT_MENU", "История изменений (%d)",
++            "EDIT_TITLE", "История изменений",
++            "EDIT_VERSION", "Версия %d · %s",
++            "EDIT_NOW", "Сейчас",
++            "EDIT_FAILED", "Не удалось показать историю",
++            "EDIT_STATUS", "Сохранено версий",
++            "EDIT_NONE", "Прежних версий этого сообщения нет: его изменили до того, как вы включили историю, или приложение тогда не работало. Новые изменения запоминаются.",
++            "RISK_TITLE", "Предупреждение",
++            "RISK_TEXT", "Эта функция противоречит Условиям использования API Telegram. Telegram может отозвать api_id, с которым собрано это приложение, и тогда оно перестанет подключаться. Включить?",
++            "RISK_OK", "Включить",
++            "CANCEL", "Отмена",
++            "HEADER_TRANSLATE", "Перевод чатов",
++            "TRANSLATE_CHAT", "Переводить чаты через Gemini",
++            "TRANSLATE_INFO", "Панель «Перевести» в чатах на другом языке начнёт работать без Telegram Premium: Gemini переводит текст по вашему ключу (если одна модель занята, пробует другую). Если у вас есть Premium, Telegram переводит сам. Ключ добавляется в настройках Gemini.",
++            "TRANSLATE_NEEDS_KEY_TITLE", "Нужен ключ Gemini",
++            "TRANSLATE_NEEDS_KEY", "Сначала добавьте ключ Gemini API в настройках Gemini, затем включите перевод.",
++            "TRANSLATE_OPEN_GEMINI", "Открыть Gemini",
++            "TRANSLATE_CONSENT_TITLE", "Перевод через Gemini",
++            "TRANSLATE_CONSENT", "Текст сообщений в переводимых чатах отправляется в Google Gemini по вашему ключу. Не переводите чаты с конфиденциальными данными. Включить?",
++            "TRANSLATE_FAILED", "Не удалось перевести. ",
++            "TRANSLATE_BLOCKED", "Gemini отказался переводить (сработал фильтр безопасности).",
++            "TRANSLATE_MENU", "Перевести чат (Gemini)",
++            "TRANSLATE_MENU_OFF", "Показать оригинал чата",
++            "TRANSLATE_MSG", "Перевести (Gemini)",
++            "TRANSLATE_MSG_TITLE", "Перевод",
++            "TRANSLATE_WORKING", "Перевожу…",
++            "TRANSLATE_EMPTY", "В сообщении нет текста для перевода",
++            "TRANSLATE_SECRET", "Секретные чаты никогда не отправляются в Gemini.",
++            "TRANSLATE_PROTECTED", "В этом чате запрещено копирование, поэтому перевод через Gemini недоступен.",
++            "TRANSLATE_UNAVAILABLE", "Перевод чатов сейчас недоступен.",
++            "GEMINI_BUTTON", "Быстрые кнопки Gemini в чатах",
++            "GEMINI_BUTTON_DESC", "Gemini: проверка и перевод",
++            "GEMINI_WHERE", "Где найти: значок ✨ вверху любого чата (проверка и перевод), те же пункты в меню ⋮ чата и «Перевести (Gemini)» в меню сообщения (долгое нажатие на него).",
++            "HEADER_EXTRAS", "Удобства",
++            "CONFIRM_CALLS", "Спрашивать перед звонком",
++            "CONFIRM_STICKERS", "Спрашивать перед стикером или GIF",
++            "MESSAGE_DETAILS", "«Подробности» в меню сообщения",
++            "MORE_ACCOUNTS", "До 5 аккаунтов без Premium",
++            "MAX_ACCOUNTS", "До 20 аккаунтов",
++            "EXTRAS_INFO", "Чтобы случайное касание ничего не набирало и не отправляло: перед звонком, стикером или GIF появится вопрос. «Подробности» добавляют в меню сообщения по долгому нажатию идентификаторы, точное время, сведения о пересылке и редактировании.",
++            "ACCOUNTS_INFO", "«До 5 аккаунтов» позволяет добавить пятый аккаунт в меню аккаунтов (ограничение в три аккаунта существует только в приложении). «До 20 аккаунтов» открывает двадцать мест: каждый аккаунт держит собственное соединение, поэтому чем их больше, тем больше расходуется заряда и памяти. Если выключить переключатель, имеющиеся аккаунты останутся, просто нельзя будет добавлять новые.",
++            "HEADER_CHAT", "Чат и файлы",
++            "HIDE_KEYBOARD", "Скрывать клавиатуру при прокрутке",
++            "JUMP_START", "«В начало чата» в меню чата",
++            "FAST_DOWNLOADS", "Быстрая загрузка файлов",
++            "FANCY_TEXT", "Стили текста в меню выделения",
++            "FANCY_MENU", "Стили",
++            "FANCY_TITLE", "Стиль текста",
++            "FANCY_PLAIN", "Обычный текст",
++            "FANCY_EMPTY", "В выделенном тексте нет букв или цифр, к которым можно применить стиль.",
++            "STICKER_SIZE", "Размер стикеров",
++            "STICKER_STANDARD", "стандартный",
++            "JUMP_START_MENU", "В начало чата",
++            "CHAT_INFO", "Клавиатура скрывается, как только вы начинаете прокручивать чат. «В начало чата» переходит к самому первому сообщению (пункт появляется после повторного открытия чата). Быстрые файлы: загрузка частями по 512 KB, до 8 запросов одновременно — так Telegram работает со своим тестовым флагом; если сервер откажет, приложение само вернётся к обычному режиму. Размер стикеров — от 50 до 150 процентов (после изменения откройте чат заново). Стили текста: выделите слова в поле ввода, и в меню рядом с «Жирный» и «Курсив» появится «Стили» (рукописный, фрактура, в кружках, капитель, вверх ногами, зачёркнутый…). Это обычные символы Unicode, поэтому их видят все; кириллица может быть только зачёркнута или подчёркнута, потому что для неё нет таких алфавитов.",
++            "HEADER_OLD_LOOK", "Вид приложения",
++            "OLD_LOOK", "Старый вид (боковое меню)",
++            "OLD_LOOK_INFO", "Вместо вкладок внизу: кнопка ☰ в списке чатов и меню, выезжающее слева: профиль, аккаунты, новая группа, контакты, звонки, избранное, настройки. Потяните меню влево или нажмите на тёмную часть, чтобы закрыть. Применяется после перезапуска приложения.",
++            "AMOLED", "Чёрный AMOLED (тёмная тема)",
++            "AMOLED_INFO", "Чисто чёрный цвет для списков, верхней панели и поля ввода в тёмной теме: экономит заряд на AMOLED-экране. Работает, пока включена тёмная тема (вручную или автоматически); диалоги, сообщения, текст и значки сохраняют цвета темы. Применяется после перезапуска приложения.",
++            "RESTART_TITLE", "Перезапустить приложение?",
++            "RESTART_TEXT", "Чтобы изменить вид, приложение должно перезапуститься. Это займёт несколько секунд.",
++            "RESTART_NOW", "Перезапустить",
++            "RESTART_LATER", "Позже",
++            "RESTART_FAILED", "Не удалось перезапустить. Закройте приложение и откройте снова.",
++            "HEADER_SESSION", "Сеанс аккаунта",
++            "VIEW_ONLY", "Только просмотр при завершении сеанса",
++            "VIEW_ONLY_INFO", "Если сервер Telegram завершит сеанс аккаунта (например, его закрыли с другого устройства), приложение не сотрёт чаты, фото и файлы, а откроет аккаунт в режиме «только просмотр»: всё, что уже сохранено на телефоне, можно читать, но сообщения отправлять и новое скачивать нельзя. Чтобы снова пользоваться аккаунтом, войдите в него ещё раз — сохранённые данные останутся отдельным аккаунтом, пока вы сами не удалите их. При выключенном переключателе Telegram стирает всё, как обычно. Данные остаются на телефоне, поэтому включите код-пароль.",
++            "VIEW_ONLY_TITLE", "Только просмотр",
++            "VIEW_ONLY_BAR", "Режим просмотра",
++            "VIEW_ONLY_BAR_SUB", "Сеанс завершён; отправлять сообщения нельзя. Нажмите, чтобы узнать больше.",
++            "VIEW_ONLY_DIALOG_TITLE", "Сеанс завершён",
++            "VIEW_ONLY_DIALOG_TEXT", "Сервер Telegram больше не принимает этот вход (например, сеанс был закрыт с другого устройства). Приложение открыто в режиме просмотра: чаты, фото и файлы, уже сохранённые на телефоне, остались, и их можно читать. Сообщения нельзя ни отправлять, ни получать, а файлы, не сохранённые на телефоне, скачать нельзя.\n\nЧтобы снова пользоваться аккаунтом, войдите в него ещё раз: сохранённые данные останутся отдельно, пока вы сами не удалите их. Секретные чаты после нового входа не возвращаются — их можно только читать здесь.",
++            "VIEW_ONLY_RELOGIN", "Войти снова",
++            "VIEW_ONLY_WIPE", "Стереть",
++            "VIEW_ONLY_OK", "Закрыть",
++            "VIEW_ONLY_WIPE_TITLE", "Стереть данные аккаунта?",
++            "VIEW_ONLY_WIPE_TEXT", "Чаты, фото и файлы этого аккаунта будут удалены с телефона. Это нельзя отменить.",
++            "VIEW_ONLY_WIPE_YES", "Стереть и выйти",
++            "VIEW_ONLY_NO_ROOM", "Нет места для ещё одного аккаунта. Сначала выйдите из одного из аккаунтов или включите «До 5 аккаунтов без Premium» либо «До 20 аккаунтов» в настройках Aurora.",
++            "VIEW_ONLY_TAG", "только просмотр",
++            "HEADER_DEVICE", "Имя в сеансах",
++            "DEVICE_NAME", "Имя устройства",
++            "DEVICE_NAME_DEFAULT", "По умолчанию",
++            "DEVICE_NAME_HINT", "Например: Мой Aurora",
++            "DEVICE_NAME_PROMPT", "Под этим именем телефон будет виден в списке устройств Telegram — на этом и на других ваших устройствах. Пустое поле — имя по умолчанию (модель телефона).",
++            "DEVICE_RESET", "Сбросить",
++            "SAVE", "Сохранить",
++            "DEVICE_RESTART_TEXT", "Имя сохранено. Приложение должно перезапуститься, чтобы Telegram отправил его на сервер; в списке устройств оно появится через несколько секунд после запуска.",
++            "SESSION_LABEL", "«Aurora» вместо названия приложения",
++            "DEVICE_INFO", "Имя устройства — это модель, которую приложение само сообщает серверу: оно применяется после перезапуска и видно на всех ваших устройствах в списке «Устройства». Переключатель ниже меняет только то, что показывает этот телефон: для входов из этого приложения вместо названия приложения с my.telegram.org (например, dfgdfgdfg) пишется «Aurora». Другие устройства сохраняют название, заданное на my.telegram.org (API development tools).",
++            "CATEGORIES", "Категории",
++            "CAT_GHOST", "Режим призрака",
++            "CAT_DELETED", "Удалённые и правки",
++            "CAT_LOOK", "Вид",
++            "CAT_CHAT", "Чат и удобства",
++            "CAT_ACCOUNTS", "Аккаунты и сеансы",
++            "CAT_AI", "ИИ (Gemini)",
++            "CAT_ON", "Включено",
++            "CAT_OFF", "Выключено",
++            "HUB_INFO", "Всё разложено по темам. Справа видно, сколько переключателей темы включено.",
++            "HEADER_ACCOUNTS", "Аккаунты",
++            "HEADER_GEMINI", "Gemini",
++            "GEMINI_SETTINGS", "Настройки Gemini",
++            "GEMINI_KEY_SET", "Ключ задан",
++            "GEMINI_KEY_NONE", "Нет ключа",
++            "GEMINI_INFO", "Ключ, модели и «Проверить чат» настраиваются на отдельном экране Gemini. Перевод чата работает только с ключом.",
++            "HEADER_LOOK", "Вид и приватность",
++            "HIDE_STORIES", "Скрыть ленту историй",
++            "HIDE_PHONE", "Скрыть мой номер телефона",
++            "LOOK_INFO", "Лента историй над списком чатов исчезает; историю по-прежнему можно открыть, нажав на аватар с кольцом. Ваш номер в настройках и в профиле показывается точками — удобно для скриншотов и записи экрана.",
++            "CALL_ASK", "%s — позвонить?",
++            "VIDEO_CALL_ASK", "%s — видеозвонок?",
++            "CALL_YES", "Позвонить",
++            "STICKER_ASK", "Отправить этот стикер?",
++            "GIF_ASK", "Отправить эту GIF?",
++            "SEND_YES", "Отправить",
++            "DETAILS", "Подробности",
++            "DETAILS_TITLE", "Сведения о сообщении",
++            "DETAILS_COPY", "Копировать",
++            "DETAILS_COPIED", "Скопировано",
++            "DETAILS_FAILED", "Не удалось показать подробности",
++            "D_MESSAGE_ID", "ID сообщения",
++            "D_CHAT_ID", "ID чата",
++            "D_SENDER", "Отправитель",
++            "D_SENT", "Отправлено",
++            "D_EDITED", "Изменено",
++            "D_FORWARDED", "Переслано от",
++            "D_ORIGINAL_SENT", "Оригинал отправлен",
++            "D_ORIGINAL_ID", "ID оригинала",
++            "D_REPLY_TO", "Ответ на ID",
++            "D_VIEWS", "Просмотры",
++            "D_FORWARDS", "Пересылки",
++            "D_ALBUM", "ID альбома",
++            "D_VIA_BOT", "Через бота (ID)",
++            "D_AUTHOR", "Автор поста",
++            "D_ATTACHMENT", "Вложение",
++            "D_SIZE", "Размер",
++            "PROFILE_COPY_ID", "Копировать ID",
++            "PROFILE_ID_COPIED", "ID скопирован",
++            "ICON_AURORA", "Aurora",
++            "ICON_VIOLET", "Фиолет",
++            "ICON_MINT", "Мята",
++            "ICON_SUNRISE", "Рассвет",
++            "ICON_LIGHT", "Светлая",
++            "ICON_GRAPHITE", "Графит",
++    };
++
++    static final String[] GEMINI = {
++            "MENU_CHECK", "Проверить чат",
++            "ROW_TITLE", "Проверка чата",
++            "ROW_INFO", "Gemini: ключ, модель, лимиты",
++            "SETTINGS_TITLE", "Проверка чата",
++            "HEADER_CONNECTION", "Подключение Gemini",
++            "API_KEY", "Ключ API",
++            "NOT_SET", "Не задан",
++            "MODEL", "Модель",
++            "HEADER_ANALYSIS", "Анализ",
++            "MESSAGES_TO_READ", "Сообщений для анализа",
++            "TEST_KEY", "Проверить ключ",
++            "TESTING", "Проверяю…",
++            "GET_KEY", "Получить ключ в Google AI Studio",
++            "REMOVE_KEY", "Удалить ключ",
++            "PRIVACY_INFO", "Когда вы нажимаете «Проверить чат», последние сообщения и (в группах) имена участников отправляются в Google Gemini по вашему ключу. Секретные чаты и чаты с запретом копирования не отправляются никогда. Ключ хранится только на этом устройстве.",
++            "KEY_DIALOG_TITLE", "Ключ Gemini API",
++            "KEY_DIALOG_HINT", "Вставьте ключ",
++            "KEY_DIALOG_MESSAGE", "Создайте ключ в Google AI Studio и вставьте его сюда.",
++            "MODEL_DIALOG_TITLE", "Модель Gemini",
++            "MODEL_DIALOG_MESSAGE", "Пустое поле — модель по умолчанию (%s).",
++            "BAD_MODEL_NAME", "Название модели может содержать только латинские буквы, цифры, точки, дефисы и подчёркивания.",
++            "BAD_KEY_FORMAT", "Ключ должен состоять из видимых символов без пробелов.",
++            "SAVE", "Сохранить",
++            "CANCEL", "Отмена",
++            "REMOVE", "Удалить",
++            "REMOVE_CONFIRM_TITLE", "Удалить ключ?",
++            "REMOVE_CONFIRM_TEXT", "Ключ будет стёрт с этого устройства.",
++            "KEY_SAVED", "Ключ сохранён",
++            "KEY_REMOVED", "Ключ удалён",
++            "KEY_WORKS", "Ключ работает",
++            "NOKEY_TITLE", "Нужен ключ Gemini",
++            "NOKEY_TEXT", "Чтобы проверять чаты, добавьте свой ключ Gemini API в настройках.",
++            "OPEN_SETTINGS", "Настройки",
++            "CONSENT_TITLE", "Отправить этот чат в Gemini?",
++            "CONSENT_TEXT", "Чтобы проверить чат, до %d последних сообщений и (в группах) имена участников будут отправлены в Google Gemini по вашему ключу API. Google обрабатывает их по своим условиям. Не проверяйте чаты с конфиденциальными данными.",
++            "CONSENT_OK", "Понимаю, отправить",
++            "GUARD_SECRET", "Секретные чаты никогда не отправляются в Gemini.",
++            "GUARD_NOFORWARDS", "В этом чате запрещено копирование, поэтому проверка недоступна.",
++            "GUARD_NOTEXT", "В этом чате нет текстовых сообщений для проверки.",
++            "SHEET_TITLE", "Проверка чата",
++            "SHEET_LOADING", "Gemini читает чат…",
++            "SHEET_BASED_ON", "Проанализировано сообщений: %d",
++            "OLDER_NOT_INCLUDED", "Более старые сообщения не учтены.",
++            "SEC_SUMMARY", "Кратко",
++            "SEC_EXPECTED", "Что ожидается от вас",
++            "SEC_SAFETY", "Безопасность",
++            "RISK_NONE", "Рисков не замечено",
++            "RISK_LOW", "Стоит присмотреться",
++            "RISK_HIGH", "Похоже на мошенничество",
++            "RISK_UNKNOWN", "Оценка рисков не получена",
++            "DISCLAIMER", "Ответ написан ИИ и может содержать ошибки. Важные решения перепроверяйте сами.",
++            "TRUNCATED_NOTE", "Ответ может быть обрезан.",
++            "COPY", "Копировать",
++            "COPIED", "Скопировано",
++            "CLOSE", "Закрыть",
++            "RETRY", "Повторить",
++            "SERVER_SAID", "Ответ сервера: %s",
++            "FALLBACK_TITLE", "Переключать модели автоматически",
++            "FALLBACK_INFO", "Если выбранная модель занята или недоступна, приложение само пробует другие модели Gemini.",
++            "LOADING_FALLBACK", "Модель %1$s не ответила. Пробую %2$s (%3$d из %4$d)…",
++            "ANSWERED_BY", "Ответила модель %s: выбранная была занята или недоступна.",
++            "ERR_SERVER_ALL", "Все испробованные модели Gemini (%d) сейчас заняты или недоступны. Попробуйте через минуту.",
++            "ERR_QUOTA_ALL", "Лимит запросов исчерпан на всех испробованных моделях (%d). Попробуйте чуть позже.",
++            "ERR_BAD_KEY", "Ключ не подошёл. Проверьте его в Google AI Studio и вставьте снова.",
++            "ERR_BAD_MODEL", "Такой модели нет. Проверьте название модели в настройках.",
++            "ERR_QUOTA", "Превышен лимит запросов Gemini. Попробуйте чуть позже.",
++            "ERR_SERVER", "Сервис Gemini временно недоступен. Попробуйте ещё раз.",
++            "ERR_NETWORK", "Нет связи с Gemini. Проверьте интернет.",
++            "ERR_BLOCKED", "Gemini отказался анализировать этот чат (сработал фильтр безопасности).",
++            "ERR_EMPTY", "Gemini не дал ответа. Попробуйте ещё раз.",
++            "ERR_TRUNCATED", "Ответ оборвался. Попробуйте ещё раз или уменьшите количество сообщений.",
++            "ERR_REGION", "Gemini API недоступен в вашем регионе для этого ключа.",
++            "ERR_PROTOCOL", "Gemini вернул ответ, который не удалось прочитать.",
++            "ERR_BAD_REQUEST", "Gemini не принял запрос.",
++            "ERR_GENERIC", "Что-то пошло не так. Попробуйте ещё раз.",
++    };
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLanguage.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLanguage.java
+new file mode 100644
+index 000000000..4b3bad6a4
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLanguage.java
+@@ -0,0 +1,118 @@
++package org.telegram.ui.Aurora;
++
++import org.telegram.messenger.LocaleController;
++
++import java.util.HashMap;
++import java.util.Locale;
++
++/**
++ * Which language the texts of Aurora and of the "Check chat" feature are shown in. Ukrainian and English are written in
++ * the text tables themselves (AuroraText, GeminiText); every other language has a class with a table of its own
++ * (AuroraLangRu ...), listed in AuroraLangIndex. The language is the language of the app that the person chose in
++ * Telegram. A language without a table is shown in English, and so is a single text that a table does not have.
++ */
++public final class AuroraLanguage {
++
++    public static final String UK = "uk";
++    public static final String EN = "en";
++
++    private static final class Resolved {
++        final String raw;
++        final String language;
++
++        Resolved(String raw, String language) {
++            this.raw = raw;
++            this.language = language;
++        }
++    }
++
++    private static volatile Resolved last;
++
++    private AuroraLanguage() {
++    }
++
++    /** The language code of the app ("uk", "pt-br" ...); the language of the phone when the app has none. */
++    static String rawCode() {
++        String code = null;
++        try {
++            code = LocaleController.getLocaleStringIso639();
++        } catch (Throwable ignore) {
++        }
++        if (code == null || code.isEmpty()) {
++            code = Locale.getDefault().getLanguage();
++        }
++        return code;
++    }
++
++    /** "uk", "en" or the code of a language that has a table; English for everything else. Never null. */
++    public static String current() {
++        final String raw = rawCode();
++        final Resolved l = last;
++        if (l != null && l.raw.equals(raw)) {
++            return l.language;
++        }
++        final String language = resolve(raw);
++        last = new Resolved(raw, language);
++        return language;
++    }
++
++    /** The language the texts are shown in for the language code of the app ("pt-br", "zh_CN", "ru" ...). */
++    static String resolve(String raw) {
++        if (raw == null) {
++            return EN;
++        }
++        final String code = raw.trim().toLowerCase(Locale.ROOT).replace('_', '-');
++        final int dash = code.indexOf('-');
++        String primary = dash < 0 ? code : code.substring(0, dash);
++        switch (primary) {
++            case "uk":
++                return UK;
++            case "be": // Belarusian: the texts are shown in Russian, which every Belarusian reads
++                primary = "ru";
++                break;
++            case "in": // the old code of Indonesian that Android can still report
++                primary = "id";
++                break;
++            case "iw": // the old code of Hebrew
++                primary = "he";
++                break;
++            default:
++                break;
++        }
++        return AuroraLangIndex.has(primary) ? primary : EN;
++    }
++
++    /** The table {name, text, name, text ...} of the Aurora texts in a language, null when the language has none. */
++    public static String[] auroraTable(String language) {
++        return AuroraLangIndex.aurora(language);
++    }
++
++    /** The same for the texts of the "Check chat" feature. */
++    public static String[] geminiTable(String language) {
++        return AuroraLangIndex.gemini(language);
++    }
++
++    /**
++     * The texts of an enum of texts in one language, by the number of the constant; null at the places where the table
++     * has no text for the constant (the caller shows English there). Names in the table that no constant has are ignored.
++     */
++    public static <E extends Enum<E>> String[] load(Class<E> texts, String[] table) {
++        final E[] all = texts.getEnumConstants();
++        final String[] result = new String[all.length];
++        if (table == null) {
++            return result;
++        }
++        final HashMap<String, Integer> index = new HashMap<>();
++        for (E e : all) {
++            index.put(e.name(), e.ordinal());
++        }
++        for (int i = 0; i + 1 < table.length; i += 2) {
++            final Integer at = index.get(table[i]);
++            final String text = table[i + 1];
++            if (at != null && text != null && !text.isEmpty()) {
++                result[at] = text;
++            }
++        }
++        return result;
 +    }
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarkStore.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarkStore.java
@@ -5260,6 +6281,110 @@ index 000000000..b461ca62d
 +        return mine ? ownPhone(formatted) : formatted;
 +    }
 +}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSend.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSend.java
+new file mode 100644
+index 000000000..35cbaa61a
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSend.java
+@@ -0,0 +1,98 @@
++package org.telegram.ui.Aurora;
++
++import org.telegram.messenger.DialogObject;
++import org.telegram.messenger.MessagesController;
++import org.telegram.messenger.SendMessageChatArguments;
++import org.telegram.messenger.SendMessagesHelper;
++import org.telegram.messenger.UserConfig;
++import org.telegram.tgnet.ConnectionsManager;
++import org.telegram.tgnet.TLRPC;
++
++/**
++ * What the ghost mode changes in what the person sends: "send without sound" (nobody gets a sound notification) and
++ * "delayed sending" (the message goes as a scheduled one and the server sends it a few seconds later, so the person can
++ * already be gone). Both are switches in the ghost topic and do nothing while off. The hooks sit at the start of the code
++ * that sends; everything here is allowed to fail quietly and then the message goes the usual way.
++ */
++public final class AuroraSend {
++
++    /** Telegram sends a message scheduled less than about ten seconds ahead at once, so the delay has to be longer. */
++    static final int DELAY_SECONDS = 12;
++
++    /** A file has to be uploaded first: if that takes longer, the message simply goes when it is ready. */
++    static final int DELAY_MEDIA_SECONDS = 30;
++
++    private AuroraSend() {
++    }
++
++    /** First thing in {@code SendMessagesHelper.sendMessage(SendMessageParams)}. */
++    public static void prepare(int account, SendMessagesHelper.SendMessageParams params) {
++        try {
++            if (params == null || params.peer == 0) {
++                return;
++            }
++            AuroraGhost.afterAction(account, params.peer);
++            if (params.retryMessageObject != null) {
++                return; // a message that is sent again goes as it went the first time
++            }
++            if (AuroraConfig.sendSilent()) {
++                params.notify = false;
++            }
++            if (AuroraConfig.scheduleSend() && params.scheduleDate == 0 && canDelay(account, params)) {
++                final boolean file = params.photo != null || params.document != null || params.videoEditedInfo != null;
++                params.scheduleDate = ConnectionsManager.getInstance(account).getCurrentTime() + (file ? DELAY_MEDIA_SECONDS : DELAY_SECONDS);
++            }
++        } catch (Throwable ignore) {
++        }
++    }
++
++    /** A message can wait only in an ordinary chat: not in a secret chat, Saved Messages, a chat with a bot, and not when it is paid, a reply to a story or a quick reply. */
++    static boolean canDelay(int account, SendMessagesHelper.SendMessageParams p) {
++        if (!canDelayTo(account, p.peer)) {
++            return false;
++        }
++        if (p.stars != 0 || p.payStars != 0 || p.monoForumPeer != 0 || p.dice_stake != 0 || p.ephemeralReceiverBotId != 0) {
++            return false;
++        }
++        if (p.sendingStory != null || p.replyToStoryItem != null || p.suggestionParams != null || p.game != null || p.invoice != null) {
++            return false;
++        }
++        if (p.quick_reply_shortcut != null || p.quick_reply_shortcut_id != 0) {
++            return false;
++        }
++        final SendMessageChatArguments a = p.sendMessageChatArguments;
++        return a == null || (a.welcomeMessageChatId == 0 && a.quickReplyShortcut == null && a.quickReplyShortcutId == 0);
++    }
++
++    static boolean canDelayTo(int account, long peer) {
++        if (peer == 0 || DialogObject.isEncryptedDialog(peer) || peer == UserConfig.getInstance(account).getClientUserId()) {
++            return false;
++        }
++        if (DialogObject.isUserDialog(peer)) {
++            final TLRPC.User user = MessagesController.getInstance(account).getUser(peer);
++            return user != null && !user.bot; // bots do not take scheduled messages
++        }
++        return true;
++    }
++
++    /** Forwarded messages: the sound switch. */
++    public static boolean forwardNotify(boolean notify) {
++        try {
++            return AuroraConfig.sendSilent() ? false : notify;
++        } catch (Throwable e) {
++            return notify;
++        }
++    }
++
++    /** Forwarded messages: the delay switch. Returns the date the messages are scheduled for (0 = now). */
++    public static int forwardSchedule(int account, long peer, int scheduleDate, long payStars) {
++        try {
++            if (scheduleDate != 0 || payStars != 0 || !AuroraConfig.scheduleSend() || !canDelayTo(account, peer)) {
++                return scheduleDate;
++            }
++            return ConnectionsManager.getInstance(account).getCurrentTime() + DELAY_SECONDS;
++        } catch (Throwable e) {
++            return scheduleDate;
++        }
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSessions.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSessions.java
 new file mode 100644
 index 000000000..a1462893e
@@ -5409,10 +6534,10 @@ index 000000000..a1462893e
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
 new file mode 100644
-index 000000000..d058f4d26
+index 000000000..e08bc746a
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
-@@ -0,0 +1,699 @@
+@@ -0,0 +1,786 @@
 +package org.telegram.ui.Aurora;
 +
 +import static org.telegram.messenger.AndroidUtilities.dp;
@@ -5493,6 +6618,13 @@ index 000000000..d058f4d26
 +    private static final int ID_CAT_ACCOUNTS = 34;
 +    private static final int ID_CAT_AI = 35;
 +    private static final int ID_OPEN_GEMINI = 36;
++    private static final int ID_GHOST_OFFLINE = 37;
++    private static final int ID_READ_ON_INTERACT = 38;
++    private static final int ID_SEND_SILENT = 39;
++    private static final int ID_SCHEDULE_SEND = 40;
++    private static final int ID_GHOST_BUTTON = 41;
++    private static final int ID_GEMINI_BUTTON = 42;
++    private static final int ID_EDIT_STATUS = 43;
 +
 +    /** Which screen this is: the main one ({@link AuroraCategory#HUB}) or the screen of one topic. */
 +    private final int category;
@@ -5598,11 +6730,42 @@ index 000000000..d058f4d26
 +    private void fillGhost(ArrayList<UItem> items) {
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_GHOST)));
 +        items.add(UItem.asCheck(ID_GHOST_ALL, AuroraText.t(T.GHOST_ALL)).setChecked(AuroraConfig.ghostAll()));
-+        items.add(UItem.asCheck(ID_GHOST_READ, AuroraText.t(T.GHOST_READ)).setChecked(AuroraConfig.noReadReceipts()));
-+        items.add(UItem.asCheck(ID_GHOST_TYPING, AuroraText.t(T.GHOST_TYPING)).setChecked(AuroraConfig.noTyping()));
-+        items.add(UItem.asCheck(ID_GHOST_ONLINE, AuroraText.t(T.GHOST_ONLINE)).setChecked(AuroraConfig.hideOnline()));
-+        items.add(UItem.asCheck(ID_GHOST_STORIES, AuroraText.t(T.GHOST_STORIES)).setChecked(AuroraConfig.noStoryViews()));
++        items.add(UItem.asCheck(ID_GHOST_READ, ghostLabel(T.GHOST_READ, AuroraConfig.GHOST_READ)).setChecked(AuroraConfig.noReadReceipts()));
++        items.add(UItem.asCheck(ID_GHOST_TYPING, ghostLabel(T.GHOST_TYPING, AuroraConfig.GHOST_TYPING)).setChecked(AuroraConfig.noTyping()));
++        items.add(UItem.asCheck(ID_GHOST_ONLINE, ghostLabel(T.GHOST_ONLINE, AuroraConfig.GHOST_ONLINE)).setChecked(AuroraConfig.hideOnline()));
++        items.add(UItem.asCheck(ID_GHOST_STORIES, ghostLabel(T.GHOST_STORIES, AuroraConfig.GHOST_STORIES)).setChecked(AuroraConfig.noStoryViews()));
++        items.add(UItem.asCheck(ID_GHOST_OFFLINE, ghostLabel(T.GHOST_OFFLINE, AuroraConfig.GHOST_OFFLINE)).setChecked(AuroraConfig.goOfflineAfterSend()));
 +        items.add(UItem.asShadow(AuroraText.t(T.GHOST_INFO)));
++
++        items.add(UItem.asCheck(ID_READ_ON_INTERACT, AuroraText.t(T.READ_ON_INTERACT)).setChecked(AuroraConfig.readOnInteract()));
++        items.add(UItem.asCheck(ID_SEND_SILENT, AuroraText.t(T.SEND_SILENT)).setChecked(AuroraConfig.sendSilent()));
++        items.add(UItem.asCheck(ID_SCHEDULE_SEND, AuroraText.t(T.SCHEDULE_SEND)).setChecked(AuroraConfig.scheduleSend()));
++        items.add(UItem.asCheck(ID_GHOST_BUTTON, AuroraText.t(T.GHOST_BUTTON)).setChecked(AuroraConfig.ghostButton()));
++        items.add(UItem.asShadow(AuroraText.t(T.GHOST_EXTRA_INFO)));
++    }
++
++    /** The label of a ghost part: a pin after it while the person has pinned it (long press) so the main switch leaves it alone. */
++    private static String ghostLabel(T text, String key) {
++        final String label = AuroraText.t(text);
++        return AuroraConfig.ghostLocked(key) ? label + "  \uD83D\uDCCC" : label;
++    }
++
++    /** The ghost part that a row stands for, or null for any other row. */
++    private static String ghostKey(int id) {
++        switch (id) {
++            case ID_GHOST_READ:
++                return AuroraConfig.GHOST_READ;
++            case ID_GHOST_TYPING:
++                return AuroraConfig.GHOST_TYPING;
++            case ID_GHOST_ONLINE:
++                return AuroraConfig.GHOST_ONLINE;
++            case ID_GHOST_STORIES:
++                return AuroraConfig.GHOST_STORIES;
++            case ID_GHOST_OFFLINE:
++                return AuroraConfig.GHOST_OFFLINE;
++            default:
++                return null;
++        }
 +    }
 +
 +    private void fillDeleted(ArrayList<UItem> items) {
@@ -5615,6 +6778,10 @@ index 000000000..d058f4d26
 +            items.add(UItem.asButton(ID_CLEAR, AuroraText.t(T.CLEAR_MARKS), String.valueOf(marks)));
 +        }
 +        final int edits = AuroraEdits.total();
++        if (AuroraConfig.editHistory()) {
++            // always there while the history is on, so it is visible that versions are being saved
++            items.add(UItem.asButton(ID_EDIT_STATUS, AuroraText.t(T.EDIT_STATUS), String.valueOf(edits)));
++        }
 +        if (edits > 0) {
 +            items.add(UItem.asButton(ID_CLEAR_EDITS, AuroraText.t(T.CLEAR_EDITS), String.valueOf(edits)));
 +        }
@@ -5674,6 +6841,9 @@ index 000000000..d058f4d26
 +        items.add(UItem.asCheck(ID_TRANSLATE, AuroraText.t(T.TRANSLATE_CHAT)).setChecked(AuroraTranslate.enabled()));
 +        items.add(UItem.asShadow(AuroraText.t(T.TRANSLATE_INFO)));
 +
++        items.add(UItem.asCheck(ID_GEMINI_BUTTON, AuroraText.t(T.GEMINI_BUTTON)).setChecked(AuroraConfig.geminiButton()));
++        items.add(UItem.asShadow(AuroraText.t(T.GEMINI_WHERE)));
++
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_GEMINI)));
 +        items.add(UItem.asButton(ID_OPEN_GEMINI, AuroraText.t(T.GEMINI_SETTINGS), AuroraText.t(GeminiConfig.hasApiKey() ? T.GEMINI_KEY_SET : T.GEMINI_KEY_NONE)));
 +        items.add(UItem.asShadow(AuroraText.t(T.GEMINI_INFO)));
@@ -5730,6 +6900,24 @@ index 000000000..d058f4d26
 +            case ID_GHOST_STORIES:
 +                toggle(AuroraConfig.GHOST_STORIES);
 +                break;
++            case ID_GHOST_OFFLINE:
++                toggle(AuroraConfig.GHOST_OFFLINE);
++                break;
++            case ID_READ_ON_INTERACT:
++                flip(AuroraConfig.READ_ON_INTERACT);
++                break;
++            case ID_SEND_SILENT:
++                flip(AuroraConfig.SEND_SILENT);
++                break;
++            case ID_SCHEDULE_SEND:
++                flip(AuroraConfig.SCHEDULE_SEND);
++                break;
++            case ID_GHOST_BUTTON:
++                flip(AuroraConfig.GHOST_BUTTON);
++                break;
++            case ID_GEMINI_BUTTON:
++                flip(AuroraConfig.GEMINI_BUTTON);
++                break;
 +            case ID_ADS:
 +                toggle(AuroraConfig.HIDE_ADS);
 +                break;
@@ -5784,6 +6972,9 @@ index 000000000..d058f4d26
 +            case ID_EDIT_HISTORY:
 +                toggle(AuroraConfig.EDIT_HISTORY);
 +                break;
++            case ID_EDIT_STATUS:
++                listView.adapter.update(true); // the number follows the versions saved since the screen was opened
++                break;
 +            case ID_CLEAR_EDITS:
 +                AuroraEdits.clear();
 +                listView.adapter.update(true);
@@ -5801,7 +6992,16 @@ index 000000000..d058f4d26
 +
 +    @Override
 +    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
-+        return false;
++        final String key = ghostKey(item.id);
++        if (key == null) {
++            return false;
++        }
++        // a long press on a ghost part pins it: the main ghost switch (and the ghost button) leave it as it is
++        final boolean pin = !AuroraConfig.ghostLocked(key);
++        AuroraConfig.setGhostLocked(key, pin);
++        listView.adapter.update(true);
++        BulletinFactory.of(this).createSuccessBulletin(AuroraText.t(pin ? T.GHOST_PINNED : T.GHOST_UNPINNED)).show();
++        return true;
 +    }
 +
 +    private static boolean isOn(String key) {
@@ -5814,6 +7014,18 @@ index 000000000..d058f4d26
 +                return AuroraConfig.hideOnline();
 +            case AuroraConfig.GHOST_STORIES:
 +                return AuroraConfig.noStoryViews();
++            case AuroraConfig.GHOST_OFFLINE:
++                return AuroraConfig.goOfflineAfterSend();
++            case AuroraConfig.READ_ON_INTERACT:
++                return AuroraConfig.readOnInteract();
++            case AuroraConfig.SEND_SILENT:
++                return AuroraConfig.sendSilent();
++            case AuroraConfig.SCHEDULE_SEND:
++                return AuroraConfig.scheduleSend();
++            case AuroraConfig.GHOST_BUTTON:
++                return AuroraConfig.ghostButton();
++            case AuroraConfig.GEMINI_BUTTON:
++                return AuroraConfig.geminiButton();
 +            case AuroraConfig.HIDE_ADS:
 +                return AuroraConfig.hideAds();
 +            case AuroraConfig.KEEP_DELETED:
@@ -6114,20 +7326,19 @@ index 000000000..d058f4d26
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
 new file mode 100644
-index 000000000..e0f3bf90d
+index 000000000..227cb6ae9
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,379 @@
 +package org.telegram.ui.Aurora;
-+
-+import org.telegram.messenger.LocaleController;
 +
 +import java.util.Locale;
 +
 +/**
-+ * Texts of the Aurora screens: Ukrainian when the app language is Ukrainian, Russian or Belarusian,
-+ * English otherwise. Kept in code (not in strings.xml) so that the Aurora patch stays in new files
-+ * and a few small hooks.
++ * Texts of the Aurora screens. Ukrainian and English are written here; the other languages have a table each (the
++ * AuroraLang* classes, see {@link AuroraLanguage}): the text is shown in the language of the app, in English when the
++ * language has no table or the table has no such text. Kept in code (not in strings.xml) so that the Aurora patch stays
++ * in new files and a few small hooks.
 + */
 +public final class AuroraText {
 +
@@ -6146,6 +7357,26 @@ index 000000000..e0f3bf90d
 +                + "Для сервера ці чати лишаються непрочитаними (і на інших ваших пристроях). Щоб прочитати по-справжньому, вимкніть перемикач.",
 +                "The other person won't see that you read their messages, are typing, were online or watched their story. "
 +                        + "For the server these chats stay unread (also on your other devices). To really mark them as read, turn the switch off."),
++        GHOST_OFFLINE("Виходити з мережі автоматично", "Go offline automatically"),
++        READ_ON_INTERACT("Читати, коли я пишу чи реагую", "Read when I write or react"),
++        SEND_SILENT("Надсилати без звуку", "Send without sound"),
++        SCHEDULE_SEND("Відкладена відправка", "Delayed sending"),
++        GHOST_EXTRA_INFO("«Виходити з мережі автоматично»: одразу після ваших повідомлень застосунок повідомляє Telegram, що ви вийшли з мережі. "
++                + "«Читати, коли я пишу чи реагую»: коли ви надсилаєте повідомлення чи ставите реакцію, у цьому чаті стає прочитаним усе, що ви вже бачили. "
++                + "«Надсилати без звуку»: співрозмовник не отримає звукового сповіщення. "
++                + "«Відкладена відправка»: повідомлення йдуть як заплановані й надходять приблизно за 12 секунд (файли — за 30); не вмикайте при слабкому зв’язку. "
++                + "Довге натискання на пункт привида закріплює його: головний перемикач його не змінює.",
++                "\"Go offline automatically\": right after your messages the app tells Telegram that you are offline. "
++                        + "\"Read when I write or react\": when you send a message or react, everything you have already seen in that chat is marked as read. "
++                        + "\"Send without sound\": the other person gets no sound notification. "
++                        + "\"Delayed sending\": messages go as scheduled ones and arrive in about 12 seconds (files in 30); don't turn it on with a weak connection. "
++                        + "A long press on a ghost item pins it: the main switch doesn't change it."),
++        GHOST_BUTTON("Кнопка привида у списку чатів", "Ghost button in the chat list"),
++        GHOST_BUTTON_DESC("Режим привида", "Ghost mode"),
++        GHOST_ON_NOW("Режим привида увімкнено", "Ghost mode is on"),
++        GHOST_OFF_NOW("Режим привида вимкнено", "Ghost mode is off"),
++        GHOST_PINNED("Закріплено: головний перемикач цього пункту не змінює", "Pinned: the main switch won't change this item"),
++        GHOST_UNPINNED("Відкріплено", "Unpinned"),
 +
 +        HEADER_ADS("Реклама", "Ads"),
 +        HIDE_ADS("Прибрати рекламу", "Hide ads"),
@@ -6180,6 +7411,9 @@ index 000000000..e0f3bf90d
 +        EDIT_VERSION("Версія %d · %s", "Version %d · %s"),
 +        EDIT_NOW("Зараз", "Now"),
 +        EDIT_FAILED("Не вдалося показати історію", "Couldn't show the history"),
++        EDIT_STATUS("Збережено версій", "Versions saved"),
++        EDIT_NONE("Старих версій цього повідомлення немає: його змінили до того, як ви ввімкнули історію, або застосунок тоді не працював. Нові зміни запам’ятовуються.",
++                "There are no earlier versions of this message: it was changed before you turned the history on, or the app wasn't running. New changes are remembered."),
 +
 +        RISK_TITLE("Увага", "Warning"),
 +        RISK_TEXT("Ця функція суперечить Умовам використання API Telegram. Telegram може відкликати ключ api_id, з яким зібрано цей застосунок, "
@@ -6208,6 +7442,22 @@ index 000000000..e0f3bf90d
 +                        + "Don't translate chats with confidential data. Turn it on?"),
 +        TRANSLATE_FAILED("Переклад не вдався. ", "Translation failed. "),
 +        TRANSLATE_BLOCKED("Gemini відмовився перекладати (спрацював фільтр безпеки).", "Gemini declined to translate (a safety filter was triggered)."),
++        TRANSLATE_MENU("Перекласти чат (Gemini)", "Translate chat (Gemini)"),
++        TRANSLATE_MENU_OFF("Показати оригінал чату", "Show the original chat"),
++        TRANSLATE_MSG("Перекласти (Gemini)", "Translate (Gemini)"),
++        TRANSLATE_MSG_TITLE("Переклад", "Translation"),
++        TRANSLATE_WORKING("Перекладаю…", "Translating…"),
++        TRANSLATE_EMPTY("У повідомленні немає тексту для перекладу", "There is no text to translate in this message"),
++        TRANSLATE_SECRET("Секретні чати не надсилаються до Gemini.", "Secret chats are never sent to Gemini."),
++        TRANSLATE_PROTECTED("У цьому чаті заборонено копіювати вміст, тому переклад через Gemini недоступний.",
++                "Copying is restricted in this chat, so translation with Gemini is unavailable."),
++        TRANSLATE_UNAVAILABLE("Переклад чатів зараз недоступний.", "Chat translation is not available right now."),
++        GEMINI_BUTTON("Швидкі кнопки Gemini в чатах", "Quick Gemini buttons in chats"),
++        GEMINI_BUTTON_DESC("Gemini: перевірка й переклад", "Gemini: check and translate"),
++        GEMINI_WHERE("Де знайти: значок ✨ угорі будь-якого чату (перевірка й переклад), ті самі пункти в меню ⋮ чату та «Перекласти (Gemini)» "
++                + "у меню повідомлення (довге натискання на нього).",
++                "Where to find it: the ✨ icon at the top of any chat (check and translate), the same items in the chat's ⋮ menu, and "
++                        + "\"Translate (Gemini)\" in the message menu (long press on it)."),
 +
 +        HEADER_EXTRAS("Зручність", "Convenience"),
 +        CONFIRM_CALLS("Питати перед дзвінком", "Ask before calling"),
@@ -6358,7 +7608,7 @@ index 000000000..e0f3bf90d
 +        GEMINI_KEY_SET("Ключ є", "Key set"),
 +        GEMINI_KEY_NONE("Немає ключа", "No key"),
 +        GEMINI_INFO("Ключ, моделі та «Перевірити чат» налаштовуються на окремому екрані Gemini. Переклад чату працює лише з ключем.",
-+                "The key, the models and \"Check the chat\" are set on the separate Gemini screen. Chat translation works only with a key."),
++                "The key, the models and \"Check chat\" are set on the separate Gemini screen. Chat translation works only with a key."),
 +
 +        HEADER_LOOK("Вигляд і приватність", "Look and privacy"),
 +        HIDE_STORIES("Прибрати рядок історій", "Hide the stories row"),
@@ -6419,25 +7669,44 @@ index 000000000..e0f3bf90d
 +    private AuroraText() {
 +    }
 +
-+    private static boolean ukrainian() {
-+        String language = null;
-+        try {
-+            language = LocaleController.getLocaleStringIso639();
-+        } catch (Throwable ignore) {
++    /** The texts of one language other than Ukrainian and English, by the number of the constant (null: not translated). */
++    private static final class Loaded {
++        final String language;
++        final String[] texts;
++
++        Loaded(String language, String[] texts) {
++            this.language = language;
++            this.texts = texts;
 +        }
-+        if (language == null || language.isEmpty()) {
-+            language = Locale.getDefault().getLanguage();
-+        }
-+        final String lower = language.toLowerCase(Locale.ROOT);
-+        return lower.startsWith("uk") || lower.startsWith("ru") || lower.startsWith("be");
 +    }
 +
++    private static volatile Loaded loaded;
++
 +    public static String t(T key) {
-+        return ukrainian() ? key.uk : key.en;
++        final String language = AuroraLanguage.current();
++        if (AuroraLanguage.UK.equals(language)) {
++            return key.uk;
++        }
++        if (!AuroraLanguage.EN.equals(language)) {
++            Loaded l = loaded;
++            if (l == null || !l.language.equals(language)) {
++                l = new Loaded(language, AuroraLanguage.load(T.class, AuroraLanguage.auroraTable(language)));
++                loaded = l;
++            }
++            final String text = l.texts[key.ordinal()];
++            if (text != null) {
++                return text;
++            }
++        }
++        return key.en;
 +    }
 +
 +    public static String f(T key, Object... args) {
-+        return String.format(Locale.US, t(key), args);
++        try {
++            return String.format(Locale.US, t(key), args);
++        } catch (RuntimeException e) { // a damaged translation never breaks the screen: the English text is always right
++            return String.format(Locale.US, key.en, args);
++        }
 +    }
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraTranslate.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraTranslate.java
@@ -7355,7 +8624,7 @@ index 0ff4d685b..5f2c9d4a6 100644
                          Theme.chat_instantViewRectPaint.setColor(0x2bb0b5ba);
                          canvas.drawRoundRect(rect, AndroidUtilities.dp(6), AndroidUtilities.dp(6), Theme.chat_instantViewRectPaint);
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
-index 64cc01d7f..225af1e2d 100644
+index 64cc01d7f..cf730fd02 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 @@ -321,6 +321,7 @@ import org.telegram.ui.Components.spoilers.SpoilerEffect;
@@ -7366,25 +8635,38 @@ index 64cc01d7f..225af1e2d 100644
  import org.telegram.ui.Gifts.GiftSheet;
  import org.telegram.ui.Stars.StarReactionsOverlay;
  import org.telegram.ui.Stars.StarsController;
-@@ -1302,6 +1303,8 @@ public class ChatActivity extends BaseFragment implements
+@@ -473,6 +474,9 @@ public class ChatActivity extends BaseFragment implements
+     private ActionBarMenuItem topicsPanelItem;
+     private TopicsSidePanel topicsPanel;
+     private ActionBarMenuItem.Item translateItem;
++    private ActionBarMenuItem auroraGeminiItem; // Aurora: the sparkles icon at the top of the chat (check and translate with Gemini)
++    private ActionBarMenuSubItem auroraGeminiTranslate;
++    private ActionBarMenuItem.Item auroraTranslateItem;
+     private ActionBarMenuItem searchIconItem;
+     private ActionBarMenu.LazyItem audioCallIconItem;
+     private boolean searchItemVisible;
+@@ -1302,6 +1306,9 @@ public class ChatActivity extends BaseFragment implements
      public final static int OPTION_SEND_MONEY = 117;
      public final static int OPTION_STOP_LIVE_LOCATION = 118;
      public final static int OPTION_GIFT_ONCHAIN_OFFER_DECLINE = 119;
 +    public final static int OPTION_AURORA_DETAILS = 9301;
 +    public final static int OPTION_AURORA_HISTORY = 9302;
++    public final static int OPTION_AURORA_TRANSLATE = 9303;
  
      private final static int[] allowedNotificationsDuringChatListAnimations = new int[]{
              NotificationCenter.messagesRead,
-@@ -1717,6 +1720,8 @@ public class ChatActivity extends BaseFragment implements
+@@ -1717,6 +1724,10 @@ public class ChatActivity extends BaseFragment implements
      private final static int open_forum = 61;
  
      private final static int translate = 62;
 +    private final static int gemini_check = 7311;
 +    private final static int aurora_jump_start = 7312;
++    private final static int aurora_translate = 7313;
++    private final static int aurora_gemini_menu = 7314;
      private final static int scheduled = 63;
      private final static int edit_quick_reply = 64;
  
-@@ -2964,6 +2969,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -2964,6 +2975,7 @@ public class ChatActivity extends BaseFragment implements
              .add(NotificationCenter.didLoadSendAsPeers)
              .add(NotificationCenter.closeChatActivity)
              .add(NotificationCenter.messagesDeleted)
@@ -7392,23 +8674,57 @@ index 64cc01d7f..225af1e2d 100644
              .add(NotificationCenter.historyCleared)
              .add(NotificationCenter.messageReceivedByServer)
              .add(NotificationCenter.messageReceivedByAck)
-@@ -4089,6 +4095,10 @@ public class ChatActivity extends BaseFragment implements
+@@ -4089,6 +4101,15 @@ public class ChatActivity extends BaseFragment implements
                      if (!getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId(), true)) {
                          updateTopPanel(true);
                      }
 +                } else if (id == gemini_check) {
 +                    GeminiChatChecker.start(ChatActivity.this);
++                } else if (id == aurora_translate) {
++                    org.telegram.ui.Aurora.AuroraGemini.translateChat(ChatActivity.this, getDialogId(), currentEncryptedChat != null, () -> {
++                        updateTopPanel(true);
++                        updateAuroraGeminiItems();
++                    });
 +                } else if (id == aurora_jump_start) {
 +                    jumpToDate(1);
                  } else if (id == call || id == video_call) {
                      if (currentUser != null && getParentActivity() != null) {
                          VoIPHelper.startCall(currentUser, id == video_call, userInfo != null && userInfo.video_calls_available, getParentActivity(), getMessagesController().getUserFull(currentUser.id), getAccountInstance());
-@@ -4498,6 +4508,12 @@ public class ChatActivity extends BaseFragment implements
+@@ -4297,7 +4318,7 @@ public class ChatActivity extends BaseFragment implements
+             });
+             getConnectionsManager().bindRequestToGuid(req, classGuid);
+         } else {
+-            actionBar.addView(avatarContainer, 0, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT, !inPreviewMode ? 52 : 0, 0, 52, 0));
++            actionBar.addView(avatarContainer, 0, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT, !inPreviewMode ? 52 : 0, 0, 52 + (auroraGeminiWanted() ? 40 : 0), 0));
+             actionBar.createMenu().bringToFront();
+         }
+         actionBar.setOnActionModeFactorChangeListener(() -> {
+@@ -4370,12 +4391,16 @@ public class ChatActivity extends BaseFragment implements
+                 userFull = getMessagesController().getUserFull(currentUser.id);
+             }
+             createTopicsPanelItem(menu);
++            if (auroraGeminiWanted()) {
++                createAuroraGeminiItem(menu);
++            }
+             headerItem = menu.addItem(chat_menu_options, otherIcon);
+             updateTopicsPanelItem();
+             headerItem.setSubMenuDelegate(new ActionBarMenuItem.ActionBarSubMenuItemDelegate() {
+                 @Override
+                 public void onShowSubMenu() {
+                     updateScrimSourceBitmap();
++                    updateAuroraGeminiItems();
+                 }
+ 
+                 @Override
+@@ -4498,6 +4523,15 @@ public class ChatActivity extends BaseFragment implements
              }
              translateItem = headerItem.lazilyAddSubItem(translate, R.drawable.msg_translate, LocaleController.getString(R.string.TranslateMessage));
              updateTranslateItemVisibility();
 +            if (chatMode == 0 && currentEncryptedChat == null) {
 +                headerItem.lazilyAddSubItem(gemini_check, R.drawable.msg_ai, GeminiChatChecker.menuTitle());
++                if (org.telegram.ui.Aurora.AuroraConfig.geminiButton()) {
++                    auroraTranslateItem = headerItem.lazilyAddSubItem(aurora_translate, R.drawable.msg_translate, org.telegram.ui.Aurora.AuroraGemini.menuTitle(currentAccount, getDialogId()));
++                }
 +            }
 +            if (org.telegram.ui.Aurora.AuroraConfig.jumpToStart() && chatMode == 0 && currentEncryptedChat == null) {
 +                headerItem.lazilyAddSubItem(aurora_jump_start, R.drawable.msg_go_up, org.telegram.ui.Aurora.AuroraText.t(org.telegram.ui.Aurora.AuroraText.T.JUMP_START_MENU));
@@ -7416,7 +8732,7 @@ index 64cc01d7f..225af1e2d 100644
              if (currentChat != null && !currentChat.creator && !ChatObject.hasAdminRights(currentChat)) {
                  headerItem.lazilyAddSubItem(report, R.drawable.msg_report, LocaleController.getString(R.string.ReportChat));
              }
-@@ -6982,6 +6998,9 @@ public class ChatActivity extends BaseFragment implements
+@@ -6982,6 +7016,9 @@ public class ChatActivity extends BaseFragment implements
                      if (searchOtherButton != null && searchOtherButton.getVisibility() == View.VISIBLE && isKeyboardVisible()) {
                          AndroidUtilities.hideKeyboard(getParentActivity().getCurrentFocus());
                      }
@@ -7426,7 +8742,7 @@ index 64cc01d7f..225af1e2d 100644
                      releaseNewsAnchor();
                      if (newState == RecyclerView.SCROLL_STATE_SETTLING) {
                          wasManualScroll = true;
-@@ -8669,6 +8688,10 @@ public class ChatActivity extends BaseFragment implements
+@@ -8669,6 +8706,10 @@ public class ChatActivity extends BaseFragment implements
          bottomChannelButtonsLayout.getContainer().addView(bottomOverlayLinksText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.CENTER));
          ThemeBind.selectorBackground(bottomOverlayLinksText, Theme.createSelectorDrawable(getThemedColor(Theme.key_listSelector), Theme.RIPPLE_MASK_ALL), null, ThemeBind.of(Theme.key_listSelector), getResourceProvider());
          bottomOverlayLinksText.setOnClickListener(v -> {
@@ -7437,7 +8753,7 @@ index 64cc01d7f..225af1e2d 100644
              if (chatMode == MODE_DEFAULT && getMessagesController().config.freezeUntilDate.get() > getConnectionsManager().getCurrentTime() && !AccountFrozenAlert.isSpamBot(currentAccount, currentUser)) {
                  AccountFrozenAlert.show(getContext(), currentAccount, getResourceProvider());
              }
-@@ -10094,7 +10117,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -10094,7 +10135,7 @@ public class ChatActivity extends BaseFragment implements
          translateButton = new TranslateButton(getContext(), this, themeDelegate) {
              @Override
              protected void onButtonClick() {
@@ -7446,7 +8762,72 @@ index 64cc01d7f..225af1e2d 100644
                      getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId());
                  } else {
                      MessagesController.getNotificationsSettings(currentAccount).edit().putInt("dialog_show_translate_count" + getDialogId(), 14).commit();
-@@ -23249,6 +23272,10 @@ public class ChatActivity extends BaseFragment implements
+@@ -11952,6 +11993,50 @@ public class ChatActivity extends BaseFragment implements
+         getMediaDataController().searchMessagesInChat(searchingQuery = "", dialog_id, mergeDialogId, classGuid, 0, threadMessageId, searchingUserMessages, searchingChatMessages, searchingReaction);
+     }
+ 
++    /** Aurora: the sparkles icon (check and translate with Gemini) fits at the top of this chat. */
++    private boolean auroraGeminiWanted() {
++        return org.telegram.ui.Aurora.AuroraConfig.geminiButton() && chatMode == 0 && threadMessageId == 0 && !isTopic && currentEncryptedChat == null
++            && !inPreviewMode && !isReport() && !UserObject.isReplyUser(currentUser) && (currentUser == null || !currentUser.self)
++            && !UserObject.isBotForumWithEditableTopics(currentUser);
++    }
++
++    /** Aurora: the room the sparkles icon takes from the title at the top of the chat, in dp. */
++    private int auroraHeaderExtra() {
++        return auroraGeminiItem != null ? 40 : 0;
++    }
++
++    /** Aurora: the sparkles icon at the top of the chat: its menu has "Check chat" and "Translate chat" of Gemini. */
++    private void createAuroraGeminiItem(ActionBarMenu menu) {
++        auroraGeminiItem = menu.addItem(aurora_gemini_menu, R.drawable.msg_ai);
++        auroraGeminiItem.setContentDescription(org.telegram.ui.Aurora.AuroraText.t(org.telegram.ui.Aurora.AuroraText.T.GEMINI_BUTTON_DESC));
++        auroraGeminiItem.addSubItem(gemini_check, R.drawable.msg_ai, GeminiChatChecker.menuTitle());
++        auroraGeminiTranslate = auroraGeminiItem.addSubItem(aurora_translate, R.drawable.msg_translate, org.telegram.ui.Aurora.AuroraGemini.menuTitle(currentAccount, getDialogId()));
++        auroraGeminiItem.setSubMenuDelegate(new ActionBarMenuItem.ActionBarSubMenuItemDelegate() {
++            @Override
++            public void onShowSubMenu() {
++                updateAuroraGeminiItems();
++            }
++
++            @Override
++            public void onHideSubMenu() {
++            }
++        });
++    }
++
++    /** Aurora: "Translate chat (Gemini)" says "Show the original chat" while the chat is translated. */
++    private void updateAuroraGeminiItems() {
++        if (auroraGeminiTranslate == null && auroraTranslateItem == null) {
++            return;
++        }
++        final String title = org.telegram.ui.Aurora.AuroraGemini.menuTitle(currentAccount, getDialogId());
++        if (auroraGeminiTranslate != null) {
++            auroraGeminiTranslate.setText(title);
++        }
++        if (auroraTranslateItem != null) {
++            auroraTranslateItem.setText(title);
++        }
++    }
++
+     private void updateTranslateItemVisibility() {
+         if (translateItem == null) {
+             return;
+@@ -19523,11 +19608,11 @@ public class ChatActivity extends BaseFragment implements
+                     if (avatarContainer != null && avatarContainer.getLayoutParams() != null) {
+                         // a saved chat has no menu button, but may have the sidebar's button next to the search
+                         final boolean oneIcon = chatMode == MODE_SAVED && (topicsPanelItem == null || topicsPanelItem.getVisibility() != View.VISIBLE);
+-                        ((ViewGroup.MarginLayoutParams) avatarContainer.getLayoutParams()).rightMargin = AndroidUtilities.dp(oneIcon ? 52 : 92);
++                        ((ViewGroup.MarginLayoutParams) avatarContainer.getLayoutParams()).rightMargin = AndroidUtilities.dp((oneIcon ? 52 : 92) + auroraHeaderExtra());
+                     }
+                 } else {
+                     if (avatarContainer != null && avatarContainer.getLayoutParams() != null) {
+-                        ((ViewGroup.MarginLayoutParams) avatarContainer.getLayoutParams()).rightMargin = AndroidUtilities.dp(52);
++                        ((ViewGroup.MarginLayoutParams) avatarContainer.getLayoutParams()).rightMargin = AndroidUtilities.dp(52 + auroraHeaderExtra());
+                     }
+                 }
+                 if (showSearchAsIcon) {
+@@ -23249,6 +23334,10 @@ public class ChatActivity extends BaseFragment implements
              }
          } else if (id == NotificationCenter.didUpdateConnectionState) {
              int state = ConnectionsManager.getInstance(account).getConnectionState();
@@ -7457,7 +8838,7 @@ index 64cc01d7f..225af1e2d 100644
          } else if (id == NotificationCenter.chatOnlineCountDidLoad) {
              Long chatId = (Long) args[0];
              if (chatInfo == null || currentChat == null || currentChat.id != chatId) {
-@@ -23634,6 +23661,8 @@ public class ChatActivity extends BaseFragment implements
+@@ -23634,6 +23723,8 @@ public class ChatActivity extends BaseFragment implements
              if (updated && chatAdapter != null) {
                  chatAdapter.notifyDataSetChanged(false);
              }
@@ -7466,7 +8847,15 @@ index 64cc01d7f..225af1e2d 100644
          } else if (id == NotificationCenter.messagesDeleted) {
              boolean scheduled = (Boolean) args[2];
              if (scheduled != (chatMode == MODE_SCHEDULED)) {
-@@ -27773,6 +27802,23 @@ public class ChatActivity extends BaseFragment implements
+@@ -25631,6 +25722,7 @@ public class ChatActivity extends BaseFragment implements
+             }
+ 
+             updateTopPanel(true);
++            updateAuroraGeminiItems();
+             if (chatListView != null && chatAdapter != null) {
+                 boolean updatedPinned = false;
+                 saveGeneralScroll();
+@@ -27773,6 +27865,23 @@ public class ChatActivity extends BaseFragment implements
          return sponsoredMessagesCount;
      }
  
@@ -7490,7 +8879,17 @@ index 64cc01d7f..225af1e2d 100644
      private void processDeletedMessages(ArrayList<Integer> markAsDeletedMessages, long channelId, boolean sent) {
          processDeletedMessages(markAsDeletedMessages, channelId, sent, true);
      }
-@@ -29119,6 +29165,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -28175,6 +28284,9 @@ public class ChatActivity extends BaseFragment implements
+             if (old == null || remove && !ignoreDateCheckBeforeRemove && old.messageOwner.date != messageObject.messageOwner.date || messageObject.scheduled && chatMode != MODE_SCHEDULED) {
+                 continue;
+             }
++            if (!remove) {
++                org.telegram.ui.Aurora.AuroraEdits.observe(old, messageObject); // Aurora: the text before an edit, kept for the edit history
++            }
+             if (remove) {
+                 messageObjects.remove(a);
+                 a--;
+@@ -29119,6 +29231,7 @@ public class ChatActivity extends BaseFragment implements
              }
          }
          fillActionModeMenu(menu, currentEncryptedChat, true, true);
@@ -7498,7 +8897,7 @@ index 64cc01d7f..225af1e2d 100644
          return true;
      }
  
-@@ -29196,7 +29243,22 @@ public class ChatActivity extends BaseFragment implements
+@@ -29196,7 +29309,22 @@ public class ChatActivity extends BaseFragment implements
          boolean showSuggestButton = false;
          boolean showSearchButton = chatMode == MODE_DEFAULT && ChatObject.isChannelOrGiga(currentChat);
          boolean showGigaGroupButton = false;
@@ -7522,7 +8921,7 @@ index 64cc01d7f..225af1e2d 100644
              if (bottomOverlayStartButton != null) {
                  bottomOverlayStartButton.setVisibility(View.INVISIBLE);
              }
-@@ -30681,7 +30743,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -30681,7 +30809,7 @@ public class ChatActivity extends BaseFragment implements
  
          boolean showRestartTopic = !isInPreviewMode() && forumTopic != null && forumTopic.closed && !forumTopic.hidden && ChatObject.canManageTopic(currentAccount, currentChat, forumTopic);
          boolean showTranslate = (
@@ -7531,7 +8930,19 @@ index 64cc01d7f..225af1e2d 100644
                  getMessagesController().getTranslateController().isDialogTranslatable(getDialogId()) && !getMessagesController().getTranslateController().isTranslateDialogHidden(getDialogId()) :
                  !getMessagesController().premiumFeaturesBlocked() && preferences.getInt("dialog_show_translate_count" + did, 5) <= 0
          ) || DEBUG_TOP_PANELS;
-@@ -35671,6 +35733,14 @@ public class ChatActivity extends BaseFragment implements
+@@ -31268,7 +31396,10 @@ public class ChatActivity extends BaseFragment implements
+         }
+         if (avatarContainer != null) {
+             avatarContainer.setOccupyStatusBar(!value);
+-            avatarContainer.setLayoutParams(LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT, !inPreviewMode ? 52 : 0, 0, 52, 0));
++            avatarContainer.setLayoutParams(LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT, !inPreviewMode ? 52 : 0, 0, 52 + (inPreviewMode ? 0 : auroraHeaderExtra()), 0));
++        }
++        if (auroraGeminiItem != null) {
++            auroraGeminiItem.setAlpha(!value ? 1.0f : 0.0f);
+         }
+         if (chatActivityEnterView != null) {
+             chatActivityEnterView.setVisibility(!value ? View.VISIBLE : View.INVISIBLE);
+@@ -35671,6 +35802,18 @@ public class ChatActivity extends BaseFragment implements
                  getMediaDataController().addRecentSticker(MediaDataController.TYPE_FAVE, selectedObject, selectedObject.getDocument(), (int) (System.currentTimeMillis() / 1000), true);
                  break;
              }
@@ -7543,10 +8954,14 @@ index 64cc01d7f..225af1e2d 100644
 +                org.telegram.ui.Aurora.AuroraEdits.show(this, selectedObject);
 +                break;
 +            }
++            case OPTION_AURORA_TRANSLATE: {
++                org.telegram.ui.Aurora.AuroraGemini.translateMessage(this, selectedObject);
++                break;
++            }
              case OPTION_COPY_LINK: {
                  TLRPC.TL_channels_exportMessageLink req = new TLRPC.TL_channels_exportMessageLink();
                  if (selectedObject == replyingMessageObject && isComments) {
-@@ -47464,6 +47534,16 @@ public class ChatActivity extends BaseFragment implements
+@@ -47464,6 +47607,21 @@ public class ChatActivity extends BaseFragment implements
                      options.add(OPTION_COPY_LINK);
                      icons.add(R.drawable.msg_link);
                  }
@@ -7555,10 +8970,15 @@ index 64cc01d7f..225af1e2d 100644
 +                    options.add(OPTION_AURORA_DETAILS);
 +                    icons.add(R.drawable.msg_info);
 +                }
-+                if (org.telegram.ui.Aurora.AuroraConfig.editHistory() && selectedObject != null && selectedObject.messageOwner != null && !selectedObject.isSponsored() && org.telegram.ui.Aurora.AuroraEdits.count(selectedObject) > 0) {
++                if (org.telegram.ui.Aurora.AuroraEdits.available(selectedObject) && !selectedObject.isSponsored()) {
 +                    items.add(org.telegram.ui.Aurora.AuroraEdits.menuTitle(selectedObject));
 +                    options.add(OPTION_AURORA_HISTORY);
 +                    icons.add(R.drawable.msg_recent);
++                }
++                if (org.telegram.ui.Aurora.AuroraGemini.canTranslate(selectedObject, noforwardsOrPaidMedia, currentEncryptedChat != null)) {
++                    items.add(org.telegram.ui.Aurora.AuroraText.t(org.telegram.ui.Aurora.AuroraText.T.TRANSLATE_MSG));
++                    options.add(OPTION_AURORA_TRANSLATE);
++                    icons.add(R.drawable.msg_translate);
 +                }
                  if (selectedObject != null && selectedObject.messageOwner != null && selectedObject.messageOwner.action == null && currentChat != null && currentChat.forum && !isTopic && selectedObject.messageOwner != null && selectedObject.messageOwner.reply_to != null && selectedObject.messageOwner.reply_to.forum_topic) {
                      items.add(LocaleController.getString(R.string.ViewInTopic));
@@ -7787,7 +9207,7 @@ index cb6f2e2a7..b606530f6 100644
  			AccountFrozenAlert.show(accountInstance == null ? UserConfig.selectedAccount : accountInstance.getCurrentAccount());
  			return;
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
-index c986ae7d6..ef5010577 100644
+index c986ae7d6..db7a16c6e 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
 @@ -357,6 +357,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
@@ -7805,7 +9225,23 @@ index c986ae7d6..ef5010577 100644
      public MessagesStorage.TopicKey getOpenedDialogId() {
          return openedDialogId;
      }
-@@ -1114,7 +1122,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+@@ -503,6 +511,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+     private ValueAnimator contactsAlphaAnimator;
+     private ViewPage[] viewPages;
+     private ActionBarMenuItem passcodeItem;
++    private ActionBarMenuItem auroraGhostItem; // Aurora: the ghost button, one tap turns the ghost mode on or off
+     private ActionBarMenuItem downloadsItem;
+     private DownloadProgressIcon downloadProgressIcon;
+     private boolean downloadsItemVisible;
+@@ -716,6 +725,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+     private final static int add_to_folder = 109;
+     private final static int remove_from_folder = 110;
+     private final static int community_ungroup = 111;
++    private final static int aurora_ghost = 7321;
+ 
+     private final static int ARCHIVE_ITEM_STATE_PINNED = 0;
+     private final static int ARCHIVE_ITEM_STATE_SHOWED = 1;
+@@ -1114,7 +1124,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                      blurredView.draw(canvas);
                  }
              }
@@ -7814,7 +9250,7 @@ index c986ae7d6..ef5010577 100644
                  AndroidUtilities.drawNavigationBarProtection(canvas, this, getThemedColor(Theme.key_windowBackgroundWhite), navigationBarHeight);
              }
              wasDrawn = true;
-@@ -2885,8 +2893,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+@@ -2885,8 +2895,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
          }
  
          BirthdayController.getInstance(currentAccount).check();
@@ -7825,7 +9261,21 @@ index c986ae7d6..ef5010577 100644
  
          return true;
      }
-@@ -3424,6 +3432,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+@@ -3195,6 +3205,13 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+             passcodeItem = menu.addItem(1, R.drawable.outline_header_lock_24);
+             passcodeItem.setContentDescription(getString(R.string.AccDescrPasscodeLock));
+ 
++            auroraGhostItem = menu.addItem(aurora_ghost, org.telegram.ui.Aurora.AuroraConfig.ghostActive() ? R.drawable.aurora_ghost_on : R.drawable.aurora_ghost);
++            auroraGhostItem.setContentDescription(org.telegram.ui.Aurora.AuroraText.t(org.telegram.ui.Aurora.AuroraText.T.GHOST_BUTTON_DESC));
++            auroraGhostItem.setOnLongClickListener(v -> {
++                presentFragment(new org.telegram.ui.Aurora.AuroraSettingsActivity(org.telegram.ui.Aurora.AuroraCategory.GHOST));
++                return true;
++            });
++
+             downloadsItem = menu.addItem(3, new ColorDrawable(Color.TRANSPARENT));
+             downloadsItem.addView(downloadProgressIcon = new DownloadProgressIcon(currentAccount, context));
+             downloadsItem.setContentDescription(getString(R.string.DownloadsTabs));
+@@ -3424,6 +3441,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
          } else {
              if (searchString != null || folderId != 0 || communityId != 0) {
                  actionBar.setBackButtonDrawable(backDrawable = new BackDrawable(false));
@@ -7836,7 +9286,7 @@ index c986ae7d6..ef5010577 100644
              }
              if (folderId != 0) {
                  actionBar.setTitle(getString(R.string.ArchivedChats));
-@@ -3835,6 +3847,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+@@ -3835,6 +3856,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                          }
                      } else if (onlySelect || folderId != 0 || communityId != 0) {
                          finishFragment();
@@ -7845,7 +9295,24 @@ index c986ae7d6..ef5010577 100644
                      }
                  } else if (id == 1) {
                      if (getParentActivity() == null) {
-@@ -10178,7 +10192,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+@@ -3847,6 +3870,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+                     ((LaunchActivity) getParentActivity()).showPasscodeActivity(false, true, position[0] + passcodeItem.getMeasuredWidth() / 2, position[1] + passcodeItem.getMeasuredHeight() / 2, () -> passcodeItem.setAlpha(1.0f), () -> passcodeItem.setAlpha(0.0f));
+                     getNotificationsController().showNotifications();
+                     checkUi_itemPasscodeVisibility();
++                } else if (id == aurora_ghost) {
++                    org.telegram.ui.Aurora.AuroraGhost.toggleFromList(DialogsActivity.this, () -> updateAuroraGhostItem(true));
+                 } else if (id == 3) {
+                     showSearch(true, true, true);
+                     fragmentSearchFieldWatcher.toggleSearch(true);
+@@ -7011,6 +7036,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+     public void onResume() {
+         super.onResume();
+         listViewTick();
++        updateAuroraGhostItem(false);
+         if (dialogStoriesCell != null) {
+             dialogStoriesCell.onResume();
+         }
+@@ -10178,7 +10204,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
          } else {
              if (searchIsShowed) {
                  createActionMode(ACTION_MODE_SEARCH_DIALOGS_TAG);
@@ -7854,7 +9321,7 @@ index c986ae7d6..ef5010577 100644
                      actionBar.setBackButtonDrawable(new BackDrawable(false));
                  }
              } else {
-@@ -12675,9 +12689,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+@@ -12675,9 +12701,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
          if (StoryRecorder.isVisible() || (getLastStoryViewer() != null && getLastStoryViewer().isFullyVisible())) {
              animated = false;
          }
@@ -7867,7 +9334,15 @@ index c986ae7d6..ef5010577 100644
              newVisibility = false;
          } else if (isArchive()) {
              newVisibility = !getStoriesController().getHiddenList().isEmpty();
-@@ -14015,7 +14030,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+@@ -14004,6 +14031,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+         checkUi_itemDownloadsVisibility();
+         checkUi_itemSpeedVisibility();
+         checkUi_itemPasscodeVisibility();
++        checkUi_itemGhostVisibility();
+         checkUi_itemSearchVisibility();
+     }
+ 
+@@ -14015,7 +14043,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
          final float factor1 = 1f - animatorSearchVisible.getFloatValue();
          final float factor2 = 1f - getRightSlidingProgress();
          final float factor3 = 1f - animatorDoneButtonVisible.getFloatValue();
@@ -7880,7 +9355,36 @@ index c986ae7d6..ef5010577 100644
          FragmentFloatingButton.setAnimatedVisibility(actionBar.getBackButton(), factor);
      }
  
-@@ -14120,7 +14139,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+@@ -14036,6 +14068,28 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+         FragmentFloatingButton.setAnimatedVisibility(passcodeItem, factor);
+     }
+ 
++    /** Aurora: the ghost button is shown next to the lock button while its switch is on and nothing else takes the header. */
++    private void checkUi_itemGhostVisibility() {
++        if (auroraGhostItem == null) {
++            return;
++        }
++        final float factor0 = org.telegram.ui.Aurora.AuroraConfig.ghostButton() ? 1 : 0;
++        final float factor1 = 1f - animatorSearchVisible.getFloatValue();
++        final float factor2 = 1f - getRightSlidingProgress();
++        final float factor3 = 1f - animatorDoneButtonVisible.getFloatValue();
++        final float factor = factor0 * factor1 * factor2 * factor3;
++        FragmentFloatingButton.setAnimatedVisibility(auroraGhostItem, factor);
++    }
++
++    /** Aurora: a solid ghost while the ghost mode is on, an outlined one while it is off. */
++    private void updateAuroraGhostItem(boolean animated) {
++        if (auroraGhostItem == null) {
++            return;
++        }
++        auroraGhostItem.setIcon(org.telegram.ui.Aurora.AuroraConfig.ghostActive() ? R.drawable.aurora_ghost_on : R.drawable.aurora_ghost, animated);
++        checkUi_itemGhostVisibility();
++    }
++
+     private void checkUi_itemDownloadsVisibility() {
+         final float factor0 = downloadsItemVisible ? 1 : 0;
+         final float factor1 = 1f - animatorSearchVisible.getFloatValue();
+@@ -14120,7 +14174,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
              iBlur3PositionActionBar.set(0, -additionalList, fragmentView.getMeasuredWidth(), lerp(actionBarHeight, actionBarHeightSearch, animatorSearchVisible.getFloatValue()) + additionalList );
  
              boolean hasBottomBlur = false;
@@ -10083,22 +11587,24 @@ index 000000000..b16e0f303
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiText.java b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiText.java
 new file mode 100644
-index 000000000..e67bb9868
+index 000000000..1f2f1030d
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiText.java
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,226 @@
 +package org.telegram.ui.Gemini;
 +
 +import org.telegram.messenger.LocaleController;
++import org.telegram.ui.Aurora.AuroraLanguage;
 +
 +import java.util.Locale;
 +
 +/**
-+ * Texts of the "Check chat" feature (Ukrainian and English).
++ * Texts of the "Check chat" feature: Ukrainian and English here, the other languages in the AuroraLang* classes
++ * (see {@link AuroraLanguage}).
 + * <p>
 + * Telegram resolves {@code R.string.*} through generated binary localisation assets, so strings added to
-+ * strings.xml would not be found at runtime. This feature therefore keeps its own small table:
-+ * Ukrainian when the app language is Ukrainian, English otherwise.
++ * strings.xml would not be found at runtime. This feature therefore keeps its own small table: the text is shown in the
++ * language of the app, in English when the language has no table or the table has no such text.
 + */
 +public final class GeminiText {
 +
@@ -10222,12 +11728,44 @@ index 000000000..e67bb9868
 +        }
 +    }
 +
++    /** The texts of one language other than Ukrainian and English, by the number of the constant (null: not translated). */
++    private static final class Loaded {
++        final String language;
++        final String[] texts;
++
++        Loaded(String language, String[] texts) {
++            this.language = language;
++            this.texts = texts;
++        }
++    }
++
++    private static volatile Loaded loaded;
++
 +    public static String t(T key) {
-+        return isUkrainian() ? key.uk : key.en;
++        final String language = AuroraLanguage.current();
++        if (AuroraLanguage.UK.equals(language)) {
++            return key.uk;
++        }
++        if (!AuroraLanguage.EN.equals(language)) {
++            Loaded l = loaded;
++            if (l == null || !l.language.equals(language)) {
++                l = new Loaded(language, AuroraLanguage.load(T.class, AuroraLanguage.geminiTable(language)));
++                loaded = l;
++            }
++            final String text = l.texts[key.ordinal()];
++            if (text != null) {
++                return text;
++            }
++        }
++        return key.en;
 +    }
 +
 +    public static String f(T key, Object... args) {
-+        return String.format(Locale.US, t(key), args);
++        try {
++            return String.format(Locale.US, t(key), args);
++        } catch (RuntimeException e) { // a damaged translation never breaks the screen: the English text is always right
++            return String.format(Locale.US, key.en, args);
++        }
 +    }
 +
 +    /** Message for a failed request; says so when several models were tried. */
@@ -11043,6 +12581,50 @@ index 3985d89ad..96bd8b790 100644
                  showDialog(new LimitReachedBottomSheet(this, getContext(), TYPE_ACCOUNTS, currentAccount, null));
              }
          } else if (item.instanceOf(SettingsActivity.AccountCell.Factory.class)) {
+diff --git a/TMessagesProj/src/main/res/drawable/aurora_ghost.xml b/TMessagesProj/src/main/res/drawable/aurora_ghost.xml
+new file mode 100644
+index 000000000..d24625d44
+--- /dev/null
++++ b/TMessagesProj/src/main/res/drawable/aurora_ghost.xml
+@@ -0,0 +1,19 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Aurora: the ghost button in the chat list while the ghost mode is off: an outlined ghost. -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="72"
++    android:viewportHeight="72">
++
++    <path
++        android:fillColor="#00000000"
++        android:strokeColor="#FFFFFF"
++        android:strokeWidth="5.4"
++        android:strokeLineJoin="round"
++        android:strokeLineCap="round"
++        android:pathData="M14,56 L14,30 A22,22 0 0 1 58,30 L58,56 Q50.67,68 43.33,56 Q36,68 28.67,56 Q21.33,68 14,56 Z" />
++    <path
++        android:fillColor="#FFFFFF"
++        android:pathData="M25.6,33 A3.4,3.4 0 1 0 32.4,33 A3.4,3.4 0 1 0 25.6,33 Z M39.6,33 A3.4,3.4 0 1 0 46.4,33 A3.4,3.4 0 1 0 39.6,33 Z" />
++</vector>
+diff --git a/TMessagesProj/src/main/res/drawable/aurora_ghost_on.xml b/TMessagesProj/src/main/res/drawable/aurora_ghost_on.xml
+new file mode 100644
+index 000000000..73cfa0639
+--- /dev/null
++++ b/TMessagesProj/src/main/res/drawable/aurora_ghost_on.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Aurora: the ghost button in the chat list while the ghost mode is on: a solid ghost with eyes cut out. -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="72"
++    android:viewportHeight="72">
++
++    <path
++        android:fillColor="#FFFFFF"
++        android:fillType="evenOdd"
++        android:pathData="M11.3,56 L11.3,30 A24.7,24.7 0 0 1 60.7,30 L60.7,56 Q52.47,73.4 44.23,56 Q36,73.4 27.77,56 Q19.53,73.4 11.3,56 Z M25.4,33 A3.8,3.8 0 1 0 33,33 A3.8,3.8 0 1 0 25.4,33 Z M39,33 A3.8,3.8 0 1 0 46.6,33 A3.8,3.8 0 1 0 39,33 Z" />
++</vector>
 diff --git a/TMessagesProj/src/main/res/drawable/aurora_graphite_background.xml b/TMessagesProj/src/main/res/drawable/aurora_graphite_background.xml
 new file mode 100644
 index 000000000..2555ed354
