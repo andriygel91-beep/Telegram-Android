@@ -1477,8 +1477,34 @@ index e7805d341..9ab2773c7 100644
              DownloadController.getInstance(a).cleanup();
          }
          videoConvertQueue.clear();
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java
+index 7c464236f..4d8726268 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java
+@@ -6205,6 +6205,9 @@ public class MessageObject {
+         } else {
+             isRestrictedMessage = false;
+             String restrictionReason = MessagesController.getInstance(currentAccount).getRestrictionReason(messageOwner.restriction_reason);
++            if (TextUtils.isEmpty(restrictionReason)) { // [aurora] a message caught by the person's filters shows a note
++                restrictionReason = org.telegram.ui.Aurora.AuroraFilter.noteFor(currentAccount, messageOwner);
++            }
+             if (!TextUtils.isEmpty(restrictionReason)) {
+                 messageText = restrictionReason;
+                 isRestrictedMessage = true;
+@@ -7929,6 +7932,11 @@ public class MessageObject {
+             captionSummarized = false;
+             captionTranslated = false;
+         }
++        final String auroraNote = org.telegram.ui.Aurora.AuroraFilter.captionNoteFor(currentAccount, messageOwner);
++        if (auroraNote != null) { // [aurora] in an album only the caption is hidden
++            text = auroraNote;
++            entities = org.telegram.ui.Aurora.AuroraFilter.italic(auroraNote);
++        }
+         if (!isMediaEmpty() && !(getMedia(messageOwner) instanceof TLRPC.TL_messageMediaGame) && !TextUtils.isEmpty(text)) {
+             caption = Emoji.replaceEmoji(text, Theme.chat_msgTextPaint.getFontMetricsInt(), false);
+             caption = replaceAnimatedEmoji(caption, entities, Theme.chat_msgTextPaint.getFontMetricsInt(), false);
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
-index 5e8a3a77a..44eace29b 100644
+index 5e8a3a77a..0f084af0a 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
 @@ -87,6 +87,8 @@ import org.telegram.ui.ActionBar.ActionBarLayout;
@@ -1503,7 +1529,7 @@ index 5e8a3a77a..44eace29b 100644
  
          if (getUserConfig().isClientActivated()) {
 -            if (!ignoreSetOnline && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
-+            if (!AuroraConfig.hideOnline() && !ignoreSetOnline && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
++            if (!AuroraConfig.hideOnline(currentAccount) && !ignoreSetOnline && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
                  if (ApplicationLoader.mainInterfacePausedStageQueueTime != 0 && Math.abs(ApplicationLoader.mainInterfacePausedStageQueueTime - System.currentTimeMillis()) > 1000) {
                      if (statusSettingState != 1 && (lastStatusUpdateTime == 0 || Math.abs(System.currentTimeMillis() - lastStatusUpdateTime) >= 55000 || offlineSent)) {
                          statusSettingState = 1;
@@ -1511,7 +1537,7 @@ index 5e8a3a77a..44eace29b 100644
                                  lastStatusUpdateTime = System.currentTimeMillis();
                                  offlineSent = false;
                                  statusSettingState = 0;
-+                                if (AuroraConfig.goOfflineAfterSend()) {
++                                if (AuroraConfig.goOfflineAfterSend(currentAccount)) {
 +                                    auroraGoOffline(); // Aurora: online only for a moment
 +                                }
                              } else {
@@ -1522,7 +1548,7 @@ index 5e8a3a77a..44eace29b 100644
                      }
                  }
 -            } else if (statusSettingState != 2 && !offlineSent && Math.abs(System.currentTimeMillis() - getConnectionsManager().getPauseTime()) >= 2000) {
-+            } else if (!AuroraConfig.hideOnline() && statusSettingState != 2 && !offlineSent && Math.abs(System.currentTimeMillis() - getConnectionsManager().getPauseTime()) >= 2000) {
++            } else if (!AuroraConfig.hideOnline(currentAccount) && statusSettingState != 2 && !offlineSent && Math.abs(System.currentTimeMillis() - getConnectionsManager().getPauseTime()) >= 2000) {
                  statusSettingState = 2;
                  if (statusRequest != 0) {
                      getConnectionsManager().cancelRequest(statusRequest, true);
@@ -1530,7 +1556,7 @@ index 5e8a3a77a..44eace29b 100644
      }
  
      public boolean sendTyping(long dialogId, long threadMsgId, int action, String emojicon, int classGuid) {
-+        if (AuroraConfig.noTyping()) {
++        if (AuroraConfig.noTyping(currentAccount)) {
 +            return false;
 +        }
          if (action < 0 || action >= sendingTypings.length || dialogId == 0) {
@@ -1540,7 +1566,7 @@ index 5e8a3a77a..44eace29b 100644
          long dialogId = messageObject.getDialogId();
          getMessagesStorage().markMessagesContentAsRead(dialogId, arrayList, 0, 0);
          getNotificationCenter().postNotificationName(NotificationCenter.messagesReadContent, dialogId, arrayList);
-+        if (AuroraConfig.noReadReceipts() && (messageObject.messageOwner.media == null || messageObject.messageOwner.media.ttl_seconds == 0)) {
++        if (AuroraConfig.noReadReceipts(currentAccount) && (messageObject.messageOwner.media == null || messageObject.messageOwner.media.ttl_seconds == 0)) {
 +            return; // ghost mode: the sender must not see "listened"; self-destructing media works as usual
 +        }
          if (messageObject.getId() < 0) {
@@ -1551,7 +1577,7 @@ index 5e8a3a77a..44eace29b 100644
          ArrayList<Long> randomIds = new ArrayList<>();
          randomIds.add(randomId);
 -        getSecretChatHelper().sendMessagesReadMessage(chat, randomIds, null);
-+        if (!AuroraConfig.noReadReceipts()) {
++        if (!AuroraConfig.noReadReceipts(currentAccount)) {
 +            getSecretChatHelper().sendMessagesReadMessage(chat, randomIds, null);
 +        }
          if (ttl > 0) {
@@ -1561,7 +1587,7 @@ index 5e8a3a77a..44eace29b 100644
      }
  
      private void completeReadTask(ReadTask task) {
-+        if (AuroraConfig.noReadReceipts() && !task.auroraForce) {
++        if (AuroraConfig.noReadReceipts(currentAccount) && !task.auroraForce) {
 +            return; // ghost mode: the chat is read on this device only
 +        }
          if (task.replyId != 0 && task.monoForumPeerId == 0) {
@@ -1754,7 +1780,7 @@ index d63cdf50c..39fe3eab3 100644
                                      MessagesController.getInstance(accountFinal).performLogout(0);
                                  }
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
-index d667d9c4b..e08a954e4 100644
+index d667d9c4b..892449baa 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
 @@ -2247,6 +2247,15 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
@@ -1763,7 +1789,7 @@ index d667d9c4b..e08a954e4 100644
          }
 +        {
 +            // Aurora: ghost mode, forwards go without sound / with a delay too (the parameters stay as they are: lambdas below use them)
-+            final boolean auroraNotify = org.telegram.ui.Aurora.AuroraSend.forwardNotify(notify);
++            final boolean auroraNotify = org.telegram.ui.Aurora.AuroraSend.forwardNotify(currentAccount, notify);
 +            final int auroraSchedule = org.telegram.ui.Aurora.AuroraSend.forwardSchedule(currentAccount, peer, scheduleDate, payStars);
 +            if (auroraNotify != notify || auroraSchedule != scheduleDate) {
 +                return sendMessage(messages, peer, forwardFromMyName, hideCaption, auroraNotify, auroraSchedule, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, payStars, monoForumPeerId, suggestionParams);
@@ -2426,10 +2452,10 @@ index 000000000..d0a25b932
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraCategory.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraCategory.java
 new file mode 100644
-index 000000000..4afbfe87a
+index 000000000..3fd7fc8b9
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraCategory.java
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,116 @@
 +package org.telegram.ui.Aurora;
 +
 +import org.telegram.ui.Aurora.AuroraText.T;
@@ -2447,8 +2473,9 @@ index 000000000..4afbfe87a
 +    public static final int DELETED = 2;
 +    public static final int LOOK = 3;
 +    public static final int CHAT = 4;
-+    public static final int ACCOUNTS = 5;
-+    public static final int AI = 6;
++    public static final int FILTERS = 5;
++    public static final int ACCOUNTS = 6;
++    public static final int AI = 7;
 +
 +    /** The topics are 1..LAST; the order is the order on the main screen. */
 +    public static final int LAST = AI;
@@ -2477,6 +2504,8 @@ index 000000000..4afbfe87a
 +                return T.CAT_LOOK;
 +            case CHAT:
 +                return T.CAT_CHAT;
++            case FILTERS:
++                return T.CAT_FILTERS;
 +            case ACCOUNTS:
 +                return T.CAT_ACCOUNTS;
 +            case AI:
@@ -2498,7 +2527,10 @@ index 000000000..4afbfe87a
 +                return new Flag[]{AuroraConfig::oldLookChosen, AuroraConfig::amoledChosen, AuroraConfig::hideStoriesBar, AuroraConfig::hidePhone};
 +            case CHAT:
 +                return new Flag[]{AuroraConfig::hideKeyboardOnScroll, AuroraConfig::jumpToStart, AuroraConfig::fancyText, AuroraConfig::fastDownloads,
-+                        AuroraConfig::confirmCalls, AuroraConfig::confirmStickers, AuroraConfig::messageDetails, AuroraConfig::hideAds};
++                        AuroraConfig::confirmCalls, AuroraConfig::confirmStickers, AuroraConfig::messageDetails, AuroraConfig::hideAds,
++                        AuroraConfig::hideShareButton};
++            case FILTERS:
++                return new Flag[]{AuroraConfig::filters, AuroraConfig::filtersInChats, AuroraConfig::filterCase, AuroraConfig::filterZalgo};
 +            case ACCOUNTS:
 +                return new Flag[]{AuroraConfig::moreAccounts, AuroraConfig::maxAccounts, AuroraConfig::viewOnlyMode, AuroraConfig::sessionLabel,
 +                        () -> !AuroraSessions.deviceName().isEmpty()};
@@ -2542,10 +2574,10 @@ index 000000000..4afbfe87a
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
 new file mode 100644
-index 000000000..679840ad6
+index 000000000..811ff709b
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,597 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.content.Context;
@@ -2595,6 +2627,17 @@ index 000000000..679840ad6
 +    public static final String SCHEDULE_SEND = "schedule_send";
 +    public static final String GHOST_BUTTON = "ghost_button";
 +    public static final String GEMINI_BUTTON = "gemini_button";
++    public static final String FILTERS = "filters";
++    public static final String FILTERS_CHATS = "filters_chats";
++    public static final String FILTER_CASE = "filter_case";
++    public static final String FILTER_ZALGO = "filter_zalgo";
++    public static final String HIDE_SHARE = "hide_share";
++
++    private static final String FILTER_LIST = "filter_list";
++    private static final String MARK_DELETED = "mark_deleted";
++    private static final String MARK_EDITED = "mark_edited";
++    /** "ghost_off_1": the ghost mode does not apply to that account. */
++    private static final String GHOST_OFF = "ghost_off_";
 +
 +    private static final String STICKER_PERCENT = "sticker_percent";
 +    private static final String DELETED_STYLE = "deleted_style";
@@ -2690,6 +2733,113 @@ index 000000000..679840ad6
 +    /** Send new messages as scheduled ones, about twelve seconds later, so that sending does not show me as online. */
 +    public static boolean scheduleSend() {
 +        return get(SCHEDULE_SEND);
++    }
++
++    /** Whether the ghost mode (with silent and delayed sending) applies to this account. Yes unless the person turned it off for it. */
++    public static boolean ghostFor(int account) {
++        try {
++            return !prefs().getBoolean(GHOST_OFF + account, false);
++        } catch (Throwable ignore) {
++            return true;
++        }
++    }
++
++    public static void setGhostFor(int account, boolean value) {
++        set(GHOST_OFF + account, !value);
++    }
++
++    public static boolean noReadReceipts(int account) {
++        return noReadReceipts() && ghostFor(account);
++    }
++
++    public static boolean noTyping(int account) {
++        return noTyping() && ghostFor(account);
++    }
++
++    public static boolean hideOnline(int account) {
++        return hideOnline() && ghostFor(account);
++    }
++
++    public static boolean noStoryViews(int account) {
++        return noStoryViews() && ghostFor(account);
++    }
++
++    public static boolean goOfflineAfterSend(int account) {
++        return goOfflineAfterSend() && ghostFor(account);
++    }
++
++    public static boolean readOnInteract(int account) {
++        return readOnInteract() && ghostFor(account);
++    }
++
++    public static boolean sendSilent(int account) {
++        return sendSilent() && ghostFor(account);
++    }
++
++    public static boolean scheduleSend(int account) {
++        return scheduleSend() && ghostFor(account);
++    }
++
++    /** Message filters: see {@link AuroraFilter}. */
++    public static boolean filters() {
++        return get(FILTERS);
++    }
++
++    public static boolean filtersInChats() {
++        return get(FILTERS_CHATS);
++    }
++
++    public static boolean filterCase() {
++        return get(FILTER_CASE);
++    }
++
++    public static boolean filterZalgo() {
++        return get(FILTER_ZALGO);
++    }
++
++    /** No "forward" arrow next to posts in channels and chats. */
++    public static boolean hideShareButton() {
++        return get(HIDE_SHARE);
++    }
++
++    private static String text(String key) {
++        try {
++            final String value = prefs().getString(key, "");
++            return value == null ? "" : value;
++        } catch (Throwable ignore) {
++            return "";
++        }
++    }
++
++    private static void setText(String key, String value) {
++        try {
++            prefs().edit().putString(key, value == null ? "" : value).apply();
++        } catch (Throwable ignore) {
++        }
++    }
++
++    static String filterList() {
++        return text(FILTER_LIST);
++    }
++
++    static void setFilterList(String list) {
++        setText(FILTER_LIST, list);
++    }
++
++    static String markDeleted() {
++        return text(MARK_DELETED);
++    }
++
++    static void setMarkDeleted(String word) {
++        setText(MARK_DELETED, word);
++    }
++
++    static String markEdited() {
++        return text(MARK_EDITED);
++    }
++
++    static void setMarkEdited(String word) {
++        setText(MARK_EDITED, word);
 +    }
 +
 +    /** The ghost button in the header of the chat list. ON until the person turns it off. */
@@ -3119,7 +3269,7 @@ index 000000000..0116ff2b1
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeleted.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeleted.java
 new file mode 100644
-index 000000000..2dd5f9aa4
+index 000000000..96574c8ef
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeleted.java
 @@ -0,0 +1,168 @@
@@ -3255,7 +3405,7 @@ index 000000000..2dd5f9aa4
 +        if (!hasBadge(style)) {
 +            return "";
 +        }
-+        return hasText(style) ? LABEL + AuroraText.t(T.DELETED_WORD) + " " : LABEL;
++        return hasText(style) ? LABEL + AuroraMarks.deleted() + " " : LABEL;
 +    }
 +
 +    /** True when the bubble of this message has to be tinted: it was deleted and kept, and the look has the tint. */
@@ -3293,7 +3443,7 @@ index 000000000..2dd5f9aa4
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeletedBadge.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeletedBadge.java
 new file mode 100644
-index 000000000..7c23061d0
+index 000000000..db286a29e
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraDeletedBadge.java
 @@ -0,0 +1,147 @@
@@ -3358,7 +3508,7 @@ index 000000000..7c23061d0
 +        }
 +        final SpannableStringBuilder builder = new SpannableStringBuilder(line);
 +        builder.insert(at, PLACEHOLDER);
-+        builder.setSpan(new AuroraDeletedBadge(AuroraDeleted.hasText(style) ? AuroraText.t(T.DELETED_WORD) : null),
++        builder.setSpan(new AuroraDeletedBadge(AuroraDeleted.hasText(style) ? AuroraMarks.deleted() : null),
 +                at, at + PLACEHOLDER.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 +        return builder;
 +    }
@@ -5063,6 +5213,445 @@ index 000000000..540c73bf6
 +        return clusters;
 +    }
 +}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFilter.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFilter.java
+new file mode 100644
+index 000000000..2e9b34f2e
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFilter.java
+@@ -0,0 +1,392 @@
++package org.telegram.ui.Aurora;
++
++import org.telegram.messenger.MessageObject;
++import org.telegram.messenger.UserConfig;
++import org.telegram.tgnet.TLRPC;
++
++import java.util.ArrayList;
++import java.util.Locale;
++import java.util.regex.Pattern;
++
++/**
++ * The message filters. A message whose text (or a link hidden behind its words) matches one of the person's filters is
++ * shown as the note "Hidden by a filter"; its menu can show the original. A filter is a word or phrase, or a regular
++ * expression written between slashes. Without "also in chats and groups" only channel posts are looked at. The person's
++ * own messages are never hidden. In an album only the caption is replaced, so that the pictures stay laid out.
++ *
++ * The message itself is not changed: only what the app shows for it.
++ */
++public final class AuroraFilter {
++
++    static final int MAX_FILTERS = 100;
++    static final int MAX_LENGTH = 200;
++    /** A regular expression can be slow on a long text: only the beginning of it is looked at. */
++    private static final int MAX_HAYSTACK = 4000;
++    /** Unbounded repeats of "almost anything" (.* and the like). More than this can freeze on a long text. */
++    private static final int MAX_WIDE_REPEATS = 2;
++    /** A run of this many marks over one letter is "Zalgo" text; real languages use far fewer. */
++    private static final int ZALGO_RUN = 6;
++
++    private static final class Compiled {
++        final String raw;
++        final boolean caseSensitive;
++        final String[] words;
++        final Pattern[] patterns;
++
++        Compiled(String raw, boolean caseSensitive, String[] words, Pattern[] patterns) {
++            this.raw = raw;
++            this.caseSensitive = caseSensitive;
++            this.words = words;
++            this.patterns = patterns;
++        }
++    }
++
++    private static volatile Compiled compiled;
++
++    private AuroraFilter() {
++    }
++
++    /** The filters, newest first. */
++    static ArrayList<String> list() {
++        final ArrayList<String> out = new ArrayList<>();
++        for (String line : AuroraConfig.filterList().split("\n")) {
++            final String filter = clean(line);
++            if (!filter.isEmpty() && !out.contains(filter)) {
++                out.add(filter);
++            }
++        }
++        return out;
++    }
++
++    /** One line, without surrounding spaces and not longer than the limit. */
++    static String clean(String filter) {
++        if (filter == null) {
++            return "";
++        }
++        String s = filter.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').trim();
++        if (s.length() > MAX_LENGTH) {
++            int end = MAX_LENGTH;
++            if (Character.isHighSurrogate(s.charAt(end - 1))) {
++                end--;
++            }
++            s = s.substring(0, end).trim();
++        }
++        return s;
++    }
++
++    /** Adds a filter. Returns the text of what is wrong with it, or null when it is added. */
++    static AuroraText.T add(String raw) {
++        return save(null, raw);
++    }
++
++    /** Changes a filter into another. Returns the text of what is wrong with the new one, or null when it is saved. */
++    static AuroraText.T edit(String old, String raw) {
++        return save(old, raw);
++    }
++
++    static void remove(String filter) {
++        final ArrayList<String> list = list();
++        list.remove(filter);
++        store(list);
++    }
++
++    private static AuroraText.T save(String old, String raw) {
++        final String filter = clean(raw);
++        if (filter.isEmpty()) {
++            return AuroraText.T.FILTER_BAD;
++        }
++        if (isRegex(filter) && !isSafeRegex(filter.substring(1, filter.length() - 1))) {
++            return AuroraText.T.FILTER_BAD;
++        }
++        final ArrayList<String> list = list();
++        final int at = old == null ? -1 : list.indexOf(old);
++        if (filter.equals(old)) {
++            return null;
++        }
++        if (list.contains(filter)) {
++            return AuroraText.T.FILTER_DUPLICATE;
++        }
++        if (at >= 0) {
++            list.set(at, filter);
++        } else {
++            if (list.size() >= MAX_FILTERS) {
++                return AuroraText.T.FILTER_FULL;
++            }
++            list.add(0, filter);
++        }
++        store(list);
++        return null;
++    }
++
++    private static void store(ArrayList<String> list) {
++        final StringBuilder sb = new StringBuilder();
++        for (String filter : list) {
++            if (sb.length() > 0) {
++                sb.append('\n');
++            }
++            sb.append(filter);
++        }
++        AuroraConfig.setFilterList(sb.toString());
++    }
++
++    /** "/expression/". A lone slash, or "//", is a word. */
++    static boolean isRegex(String filter) {
++        return filter != null && filter.length() > 2 && filter.charAt(0) == '/' && filter.charAt(filter.length() - 1) == '/';
++    }
++
++    private static int flags(boolean caseSensitive) {
++        return caseSensitive ? Pattern.MULTILINE : Pattern.MULTILINE | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
++    }
++
++    /**
++     * Whether the expression compiles and cannot take "forever" on a long text: no repeated group that itself repeats
++     * without a limit, such as (a+)+, and at most two unbounded repeats of "almost anything".
++     */
++    static boolean isSafeRegex(String regex) {
++        if (regex == null || regex.isEmpty()) {
++            return false;
++        }
++        try {
++            Pattern.compile(regex, flags(false));
++        } catch (RuntimeException e) {
++            return false;
++        }
++        // for every group that is still open: [0] has an unlimited repeat inside, [1] has an "almost anything" inside
++        final ArrayList<boolean[]> groups = new ArrayList<>();
++        boolean[] closed = null; // the group that just closed, when the next thing may repeat it
++        boolean wideAtom = false; // the atom just read matches "almost anything"
++        int wideRepeats = 0;
++        int i = 0;
++        final int n = regex.length();
++        while (i < n) {
++            final char c = regex.charAt(i);
++            if (c == '*' || c == '+' || c == '{') {
++                boolean unlimited = true;
++                boolean repeats = true;
++                if (c == '{') {
++                    final int end = regex.indexOf('}', i);
++                    final String body = end < 0 ? "" : regex.substring(i + 1, end);
++                    final int comma = body.indexOf(',');
++                    unlimited = comma >= 0 && comma == body.length() - 1;
++                    final String max = body.substring(comma + 1).trim();
++                    repeats = unlimited || !("0".equals(max) || "1".equals(max));
++                    i = end < 0 ? n : end + 1;
++                } else {
++                    i++;
++                }
++                if (closed != null && closed[0] && repeats) {
++                    return false;
++                }
++                if (unlimited) {
++                    if (wideAtom && ++wideRepeats > MAX_WIDE_REPEATS) {
++                        return false;
++                    }
++                    for (boolean[] group : groups) {
++                        group[0] = true;
++                    }
++                }
++                if (i < n && (regex.charAt(i) == '?' || regex.charAt(i) == '+')) {
++                    i++; // lazy or possessive
++                }
++                closed = null;
++                wideAtom = false;
++                continue;
++            }
++            closed = null;
++            wideAtom = false;
++            if (c == '\\') {
++                final char next = i + 1 < n ? regex.charAt(i + 1) : 0;
++                if (next == 'Q') {
++                    final int end = regex.indexOf("\\E", i + 2);
++                    i = end < 0 ? n : end + 2;
++                } else {
++                    wideAtom = "SWDHVX".indexOf(next) >= 0;
++                    i += 2;
++                }
++            } else if (c == '[') {
++                int depth = 0;
++                int j = i;
++                for (; j < n; j++) {
++                    final char d = regex.charAt(j);
++                    final char e = j + 1 < n ? regex.charAt(j + 1) : 0;
++                    if (d == '\\') {
++                        wideAtom |= e == 'S' || e == 'W' || e == 'D';
++                        j++;
++                    } else if (d == '[') {
++                        depth++;
++                        wideAtom |= e == '^';
++                    } else if (d == ']' && --depth == 0) {
++                        break;
++                    }
++                }
++                i = j + 1;
++            } else if (c == '(') {
++                groups.add(new boolean[2]);
++                i++;
++            } else if (c == ')') {
++                closed = groups.isEmpty() ? null : groups.remove(groups.size() - 1);
++                wideAtom = closed != null && closed[1];
++                i++;
++            } else {
++                wideAtom = c == '.';
++                i++;
++            }
++            if (wideAtom) {
++                for (boolean[] group : groups) {
++                    group[1] = true;
++                }
++            }
++        }
++        return true;
++    }
++
++    private static Compiled compiled() {
++        final String raw = AuroraConfig.filterList();
++        final boolean caseSensitive = AuroraConfig.filterCase();
++        Compiled c = compiled;
++        if (c != null && c.caseSensitive == caseSensitive && c.raw.equals(raw)) {
++            return c;
++        }
++        final ArrayList<String> words = new ArrayList<>();
++        final ArrayList<Pattern> patterns = new ArrayList<>();
++        for (String filter : list()) {
++            if (isRegex(filter)) {
++                final String regex = filter.substring(1, filter.length() - 1);
++                if (isSafeRegex(regex)) {
++                    patterns.add(Pattern.compile(regex, flags(caseSensitive)));
++                }
++            } else {
++                words.add(caseSensitive ? filter : filter.toLowerCase(Locale.ROOT));
++            }
++        }
++        c = new Compiled(raw, caseSensitive, words.toArray(new String[0]), patterns.toArray(new Pattern[0]));
++        compiled = c;
++        return c;
++    }
++
++    /** Whether one of the filters is in the text, or the text is "Zalgo" and that is to be hidden. */
++    static boolean matches(String text) {
++        if (text == null || text.isEmpty()) {
++            return false;
++        }
++        if (AuroraConfig.filterZalgo() && isZalgo(text)) {
++            return true;
++        }
++        final Compiled c = compiled();
++        if (c.words.length > 0) {
++            final String haystack = c.caseSensitive ? text : text.toLowerCase(Locale.ROOT);
++            for (String word : c.words) {
++                if (haystack.contains(word)) {
++                    return true;
++                }
++            }
++        }
++        if (c.patterns.length > 0) {
++            final String head = text.length() > MAX_HAYSTACK ? text.substring(0, MAX_HAYSTACK) : text;
++            for (Pattern pattern : c.patterns) {
++                try {
++                    if (pattern.matcher(head).find()) {
++                        return true;
++                    }
++                } catch (RuntimeException | StackOverflowError ignore) { // a filter never breaks the chat
++                }
++            }
++        }
++        return false;
++    }
++
++    /** A run of many combining marks on top of one letter, as in "Z̸̢a̷l̶g̵o̴". */
++    static boolean isZalgo(String text) {
++        int run = 0;
++        for (int i = 0; i < text.length(); ) {
++            final int codePoint = text.codePointAt(i);
++            final int type = Character.getType(codePoint);
++            if (type == Character.NON_SPACING_MARK || type == Character.ENCLOSING_MARK) {
++                if (++run >= ZALGO_RUN) {
++                    return true;
++                }
++            } else {
++                run = 0;
++            }
++            i += Character.charCount(codePoint);
++        }
++        return false;
++    }
++
++    /** What the filters look at: the text, and on lines of their own the links hidden behind words of it. */
++    static String haystack(TLRPC.Message message) {
++        final String text = message.message == null ? "" : message.message;
++        if (message.entities == null || message.entities.isEmpty()) {
++            return text;
++        }
++        StringBuilder sb = null;
++        for (TLRPC.MessageEntity entity : message.entities) {
++            if (entity instanceof TLRPC.TL_messageEntityTextUrl && entity.url != null) {
++                if (sb == null) {
++                    sb = new StringBuilder(text);
++                }
++                sb.append('\n').append(entity.url);
++            }
++        }
++        return sb == null ? text : sb.toString();
++    }
++
++    private static boolean own(int account, TLRPC.Message message) {
++        return message.out || MessageObject.getDialogId(message) == UserConfig.getInstance(account).getClientUserId();
++    }
++
++    private static boolean hidden(int account, TLRPC.Message message) {
++        try {
++            if (message == null || !AuroraConfig.filters() || own(account, message)) {
++                return false;
++            }
++            if (!message.post && !AuroraConfig.filtersInChats()) {
++                return false;
++            }
++            return matches(haystack(message));
++        } catch (Throwable ignore) { // a filter never breaks the chat
++            return false;
++        }
++    }
++
++    /** The note that takes the place of a hidden message, or null. Albums are handled by {@link #captionNoteFor}. */
++    public static String noteFor(int account, TLRPC.Message message) {
++        return message != null && message.grouped_id == 0 && hidden(account, message) ? AuroraText.t(AuroraText.T.FILTER_NOTE) : null;
++    }
++
++    /** The note that takes the place of the caption of a hidden message in an album, or null. */
++    public static String captionNoteFor(int account, TLRPC.Message message) {
++        return message != null && message.grouped_id != 0 && hidden(account, message) ? AuroraText.t(AuroraText.T.FILTER_NOTE) : null;
++    }
++
++    /** The italics of the note, as Telegram shows its own "can't be displayed" text. */
++    public static ArrayList<TLRPC.MessageEntity> italic(String note) {
++        final TLRPC.TL_messageEntityItalic entity = new TLRPC.TL_messageEntityItalic();
++        entity.offset = 0;
++        entity.length = note.length();
++        final ArrayList<TLRPC.MessageEntity> out = new ArrayList<>(1);
++        out.add(entity);
++        return out;
++    }
++
++    /** The original text of the hidden message (in an album: of the hidden part), or null when nothing is hidden. */
++    public static String hiddenText(MessageObject message, MessageObject.GroupedMessages group) {
++        if (group != null) {
++            for (MessageObject one : group.messages) {
++                final String text = hiddenText(one);
++                if (text != null) {
++                    return text;
++                }
++            }
++            return null;
++        }
++        return hiddenText(message);
++    }
++
++    private static String hiddenText(MessageObject message) {
++        if (message == null || message.messageOwner == null || !hidden(message.currentAccount, message.messageOwner)) {
++            return null;
++        }
++        return haystack(message.messageOwner);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFilterDialog.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFilterDialog.java
+new file mode 100644
+index 000000000..1e3dba5e9
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFilterDialog.java
+@@ -0,0 +1,35 @@
++package org.telegram.ui.Aurora;
++
++import android.content.Context;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.LocaleController;
++import org.telegram.messenger.R;
++import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.ActionBar.BaseFragment;
++import org.telegram.ui.Aurora.AuroraText.T;
++import org.telegram.ui.Components.BulletinFactory;
++
++/** "Show the hidden message": the text of a message that a filter replaced, with a button to copy it. */
++public final class AuroraFilterDialog {
++
++    private AuroraFilterDialog() {
++    }
++
++    public static void show(BaseFragment fragment, String text) {
++        final Context context = fragment == null ? null : fragment.getParentActivity();
++        if (context == null || text == null) {
++            return;
++        }
++        final AlertDialog.Builder builder = new AlertDialog.Builder(context, fragment.getResourceProvider());
++        builder.setTitle(AuroraText.t(T.FILTER_SHOWN_TITLE));
++        builder.setMessage(text);
++        builder.setPositiveButton(AuroraText.t(T.DETAILS_COPY), (dialog, which) -> {
++            if (AndroidUtilities.addToClipboard(text)) {
++                BulletinFactory.of(fragment).createCopyBulletin(AuroraText.t(T.DETAILS_COPIED)).show();
++            }
++        });
++        builder.setNegativeButton(LocaleController.getString(R.string.Close), null);
++        fragment.showDialog(builder.create());
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGemini.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGemini.java
 new file mode 100644
 index 000000000..034d8f216
@@ -5288,10 +5877,10 @@ index 000000000..034d8f216
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGhost.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGhost.java
 new file mode 100644
-index 000000000..55db6f8be
+index 000000000..0d395ed50
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGhost.java
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,112 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.app.Activity;
@@ -5324,10 +5913,10 @@ index 000000000..55db6f8be
 +    /** The person has sent a message or set a reaction in a chat. */
 +    public static void afterAction(int account, long dialogId) {
 +        try {
-+            if (dialogId != 0 && AuroraConfig.readOnInteract() && AuroraConfig.noReadReceipts()) {
++            if (dialogId != 0 && AuroraConfig.readOnInteract(account) && AuroraConfig.noReadReceipts(account)) {
 +                MessagesController.getInstance(account).auroraReadNow(dialogId);
 +            }
-+            if (AuroraConfig.goOfflineAfterSend()) {
++            if (AuroraConfig.goOfflineAfterSend(account)) {
 +                scheduleOffline(account);
 +            }
 +        } catch (Throwable ignore) {
@@ -5343,25 +5932,38 @@ index 000000000..55db6f8be
 +        if (activity == null) {
 +            return;
 +        }
-+        final boolean turnOn = !AuroraConfig.ghostActive();
++        final int account = fragment.getCurrentAccount();
++        final boolean turnOn = !activeFor(account);
 +        if (turnOn && !AuroraConfig.isRiskAcknowledged()) {
 +            final AlertDialog.Builder builder = new AlertDialog.Builder(activity, fragment.getResourceProvider());
 +            builder.setTitle(AuroraText.t(T.RISK_TITLE));
 +            builder.setMessage(AuroraText.t(T.RISK_TEXT));
 +            builder.setPositiveButton(AuroraText.t(T.RISK_OK), (dialog, which) -> {
 +                AuroraConfig.setRiskAcknowledged();
-+                apply(fragment, true, done);
++                apply(fragment, account, true, done);
 +            });
 +            builder.setNegativeButton(AuroraText.t(T.CANCEL), null);
 +            fragment.showDialog(builder.create());
 +            return;
 +        }
-+        apply(fragment, turnOn, done);
++        apply(fragment, account, turnOn, done);
 +    }
 +
-+    private static void apply(BaseFragment fragment, boolean turnOn, Runnable done) {
-+        AuroraConfig.setGhostAll(turnOn);
-+        BulletinFactory.of(fragment).createSuccessBulletin(AuroraText.t(AuroraConfig.ghostActive() ? T.GHOST_ON_NOW : T.GHOST_OFF_NOW)).show();
++    /** Whether the ghost mode is at work for this account: some part is on, and the account was not left out. */
++    public static boolean activeFor(int account) {
++        return AuroraConfig.ghostActive() && AuroraConfig.ghostFor(account);
++    }
++
++    private static void apply(BaseFragment fragment, int account, boolean turnOn, Runnable done) {
++        if (!turnOn) {
++            AuroraConfig.setGhostAll(false);
++        } else {
++            AuroraConfig.setGhostFor(account, true); // an account left out of the ghost mode joins it
++            if (!AuroraConfig.ghostActive()) {
++                AuroraConfig.setGhostAll(true);
++            }
++        }
++        BulletinFactory.of(fragment).createSuccessBulletin(AuroraText.t(activeFor(account) ? T.GHOST_ON_NOW : T.GHOST_OFF_NOW)).show();
 +        if (done != null) {
 +            done.run();
 +        }
@@ -5521,10 +6123,10 @@ index 000000000..055df1424
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLangRu.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLangRu.java
 new file mode 100644
-index 000000000..845ddd513
+index 000000000..d0f91c685
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLangRu.java
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,312 @@
 +package org.telegram.ui.Aurora;
 +
 +/**
@@ -5713,6 +6315,44 @@ index 000000000..845ddd513
 +            "D_SIZE", "Размер",
 +            "PROFILE_COPY_ID", "Копировать ID",
 +            "PROFILE_ID_COPIED", "ID скопирован",
++            "REG_LABEL", "Регистрация",
++            "REG_JOINED", "Вы присоединились",
++            "REG_CREATED", "Создано",
++            "REG_NOTE", "Telegram не показывает дату регистрации. Это оценка по номеру ID, она может ошибаться на несколько месяцев. Данные никуда не отправляются.",
++            "REG_NOTE_EXACT", "Этот месяц сообщил сам Telegram.",
++            "D_REG", "Регистрация отправителя",
++            "CAT_FILTERS", "Фильтры сообщений",
++            "HEADER_FILTERS", "Фильтры",
++            "FILTERS_ON", "Скрывать сообщения по фильтрам",
++            "FILTERS_CHATS", "Также в чатах и группах",
++            "FILTER_CASE", "Учитывать регистр букв",
++            "FILTER_ZALGO", "Скрывать «Zalgo» (буквы со стопками значков)",
++            "FILTERS_INFO", "Сообщение с нужным словом или фразой заменяется пометкой «Скрыто фильтром»; в его меню есть «Показать скрытое». Фильтр видит текст, подписи и ссылки, спрятанные за словами. В альбомах скрывается только подпись. Без переключателя «Также в чатах и группах» фильтры действуют только на посты каналов. Ваши сообщения не скрываются; уведомления не меняются. Регулярное выражение берите в косые черты, например /скидк[аи] до [0-9]+/. Изменения видны в чатах, открытых после этого.",
++            "HEADER_FILTER_LIST", "Список фильтров",
++            "FILTER_ADD", "Добавить фильтр",
++            "FILTER_EMPTY", "Фильтров пока нет.",
++            "FILTER_LIST_INFO", "Касание меняет или удаляет фильтр.",
++            "FILTER_NEW", "Новый фильтр",
++            "FILTER_EDIT", "Фильтр",
++            "FILTER_PROMPT", "Слово или фраза. Регулярное выражение возьмите в косые черты: /выражение/.",
++            "FILTER_HINT", "слово, фраза или /выражение/",
++            "FILTER_DELETE", "Удалить",
++            "FILTER_BAD", "Это выражение неверно или может зависать. Упростите его.",
++            "FILTER_DUPLICATE", "Такой фильтр уже есть",
++            "FILTER_FULL", "Слишком много фильтров: не больше 100",
++            "FILTER_NOTE", "Скрыто фильтром",
++            "FILTER_SHOW", "Показать скрытое",
++            "FILTER_SHOWN_TITLE", "Скрытое сообщение",
++            "HEADER_MARKS", "Свои слова",
++            "MARK_DELETED", "Слово в пометке «удалено»",
++            "MARK_EDITED", "Слово «изменено» у времени",
++            "MARK_PROMPT", "Короткое слово, до 16 символов. Пустое поле вернёт стандартное.",
++            "MARK_HINT", "Например: стёрто",
++            "MARKS_INFO", "Своё слово видно в чатах, открытых после изменения.",
++            "HEADER_GHOST_ACCOUNTS", "Призрак по аккаунтам",
++            "ACCOUNT_N", "Аккаунт",
++            "GHOST_ACCOUNTS_INFO", "Выключите аккаунт, чтобы режим призрака (и отправка без звука и отложенная) на нём не действовал; остальные аккаунты остаются под призраком.",
++            "HIDE_SHARE", "Убрать стрелку «переслать» у постов",
 +            "ICON_AURORA", "Aurora",
 +            "ICON_VIOLET", "Фиолет",
 +            "ICON_MINT", "Мята",
@@ -6048,12 +6688,66 @@ index 000000000..883124002
 +        }).get(10, TimeUnit.SECONDS);
 +    }
 +}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarks.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarks.java
+new file mode 100644
+index 000000000..b634546af
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarks.java
+@@ -0,0 +1,48 @@
++package org.telegram.ui.Aurora;
++
++import org.telegram.ui.Aurora.AuroraText.T;
++
++/** The person's own words for "deleted" (the badge of a kept message) and "edited" (next to the time). */
++public final class AuroraMarks {
++
++    static final int MAX = 16;
++
++    private AuroraMarks() {
++    }
++
++    /** One line, without surrounding spaces, not longer than the limit. */
++    static String clean(CharSequence raw) {
++        if (raw == null) {
++            return "";
++        }
++        String s = raw.toString().replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').trim();
++        if (s.length() > MAX) {
++            int end = MAX;
++            if (Character.isHighSurrogate(s.charAt(end - 1))) {
++                end--;
++            }
++            s = s.substring(0, end).trim();
++        }
++        return s;
++    }
++
++    static void setDeleted(CharSequence word) {
++        AuroraConfig.setMarkDeleted(clean(word));
++    }
++
++    static void setEdited(CharSequence word) {
++        AuroraConfig.setMarkEdited(clean(word));
++    }
++
++    /** The word in the badge of a kept deleted message. */
++    public static String deleted() {
++        final String own = clean(AuroraConfig.markDeleted());
++        return own.isEmpty() ? AuroraText.t(T.DELETED_WORD) : own;
++    }
++
++    /** The word for "edited" next to the time; the app's own word when the person has not chosen one. */
++    public static String edited(String usual) {
++        final String own = clean(AuroraConfig.markEdited());
++        return own.isEmpty() ? usual : own;
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMessageDetails.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMessageDetails.java
 new file mode 100644
-index 000000000..7c9cac562
+index 000000000..f1d789b27
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMessageDetails.java
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,187 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.content.Context;
@@ -6122,6 +6816,9 @@ index 000000000..7c9cac562
 +        final long fromId = object.getFromChatId();
 +        if (fromId != 0) {
 +            line(sb, T.D_SENDER, join(name(account, fromId), displayId(account, fromId)));
++        }
++        if (fromId > 0) {
++            line(sb, T.D_REG, AuroraRegDate.userValue(fromId, null));
 +        }
 +        if (m.date > 0) {
 +            line(sb, T.D_SENT, time(m.date));
@@ -6281,9 +6978,174 @@ index 000000000..b461ca62d
 +        return mine ? ownPhone(formatted) : formatted;
 +    }
 +}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraRegDate.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraRegDate.java
+new file mode 100644
+index 000000000..7887e9047
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraRegDate.java
+@@ -0,0 +1,159 @@
++package org.telegram.ui.Aurora;
++
++import org.telegram.messenger.LocaleController;
++import org.telegram.ui.Aurora.AuroraText.T;
++
++import java.util.Calendar;
++
++/**
++ * When an account was registered, shown in the profile's menu and in the details of a message.
++ *
++ * Telegram does not tell apps this, with one exception: when a stranger writes first, it sends the month of registration (Telegram
++ * itself shows it above such a chat); that month is shown when the app has it. Everywhere else this is an ESTIMATE from the ID:
++ * IDs were given out roughly in order, so a table of (ID, date) points from known accounts says about when an ID was issued.
++ * Nothing is sent anywhere. (AyuGram gets this from its own bot, which needs the ID of everyone whose profile is opened.)
++ *
++ * The points are the list of the open source apps Nnngram and Nagram (GPL, id_date.json), unchanged; the dates never go down
++ * while the IDs grow.
++ */
++public final class AuroraRegDate {
++
++    /** What an estimate says: about that time, before it (an ID older than the table) or after it (a newer one). */
++    static final int ABOUT = 0;
++    static final int BEFORE = 1;
++    static final int AFTER = 2;
++
++    /** (user ID, registration time in seconds), sorted by ID. */
++    static final long[][] POINTS = {
++            {1000000L, 1380326400L}, {2768409L, 1383264000L}, {7679610L, 1388448000L}, {11538514L, 1391212000L},
++            {15835244L, 1392940000L}, {23646077L, 1393459000L}, {38015510L, 1393632000L}, {44634663L, 1399334000L},
++            {46145305L, 1400198000L}, {54845238L, 1411257000L}, {63263518L, 1414454000L}, {101260938L, 1425600000L},
++            {101323197L, 1426204000L}, {103151531L, 1433073500L}, {103258382L, 1433073500L}, {109393468L, 1434326000L},
++            {111220210L, 1434326000L}, {112594714L, 1438387000L}, {116812045L, 1438387000L}, {122600695L, 1438387000L},
++            {124872445L, 1439856000L}, {125828524L, 1442663500L}, {130029930L, 1442663500L}, {133909606L, 1444176000L},
++            {143445125L, 1448928000L}, {148670295L, 1450799667L}, {152079341L, 1450799667L}, {157242073L, 1450799667L},
++            {171295414L, 1457481000L}, {181783990L, 1460246000L}, {222021233L, 1465344000L}, {225034354L, 1466208000L},
++            {278941742L, 1473465000L}, {285253072L, 1476835000L}, {294851037L, 1479600000L}, {297621225L, 1481846000L},
++            {328594461L, 1482969000L}, {337808429L, 1487707000L}, {341546272L, 1487782000L}, {352940995L, 1487894000L},
++            {369669043L, 1490918000L}, {400169472L, 1501459000L}, {616816630L, 1529625600L}, {681896077L, 1532821500L},
++            {727572658L, 1542540300L}, {796147074L, 1542540300L}, {925078064L, 1563290000L}, {928636984L, 1581513420L},
++            {1054883348L, 1583034030L}, {1057704545L, 1583034030L}, {1145856008L, 1586342040L}, {1227964864L, 1596127860L},
++            {1382531194L, 1600188120L}, {1658586909L, 1613148540L}, {1660971491L, 1613329440L}, {1692464211L, 1615402500L},
++            {1719536397L, 1619019560L}, {1721844091L, 1619019560L}, {1772991138L, 1619019560L}, {1807942741L, 1623780150L},
++            {1893429550L, 1623780150L}, {1972424006L, 1631669400L}, {1974255900L, 1632660767L}, {2030606431L, 1632660767L},
++            {2041327411L, 1632660767L}, {2078711279L, 1634321820L}, {2104178931L, 1637190140L}, {2120496865L, 1637190140L},
++            {2123596685L, 1637190140L}, {2138472342L, 1637590800L}, {5162494923L, 1650607080L}, {5186883095L, 1650607080L},
++            {5304951856L, 1652057620L}, {5317829834L, 1652057620L}, {5318092331L, 1652057620L}, {5336336790L, 1652057620L},
++            {5362593868L, 1652057620L}, {5387234031L, 1655076250L}, {5396587273L, 1655076250L}, {5409444610L, 1659025020L},
++            {5416026704L, 1659414306L}, {5465223076L, 1659414306L}, {5480654757L, 1659414306L}, {5499934702L, 1659414306L},
++            {5513192189L, 1659414306L}, {5522237606L, 1659414306L}, {5537251684L, 1659414306L}, {5559167331L, 1659414306L},
++            {5568348673L, 1659414306L}, {5591759222L, 1659414306L}, {5608562550L, 1662451545L}, {5614111200L, 1662451545L},
++            {5666819340L, 1662451545L}, {5684254605L, 1662451545L}, {5684689868L, 1662451545L}, {5707112959L, 1662451545L},
++            {5756095415L, 1662451545L}, {5772670706L, 1662451545L}, {5778063231L, 1667477640L}, {5802242180L, 1671821040L},
++            {5853442730L, 1673021900L}, {5859878513L, 1673021900L}, {5885964106L, 1673021900L}, {5982648124L, 1681238250L},
++            {6020888206L, 1681238250L}, {6032606998L, 1681598495L}, {6057123350L, 1681598495L}, {6058560984L, 1684923600L},
++            {6101607245L, 1684923600L}, {6108011341L, 1684923600L}, {6132325730L, 1689434580L}, {6182056052L, 1689434580L},
++            {6279839148L, 1689434580L}, {6306077724L, 1690464840L}, {6321562426L, 1690464840L}, {6364973680L, 1692604515L},
++            {6386727079L, 1692604515L}, {6429580803L, 1692604515L}, {6527226055L, 1692604515L}, {6813121418L, 1698489600L},
++            {6865576492L, 1699052400L}, {6925870357L, 1701192327L}, {7000000000L, 1711889200L}, {7100000000L, 1720224000L},
++            {7229898489L, 1723075200L}, {7600158321L, 1731225600L}, {7851389063L, 1731225600L}, {7857659678L, 1731225600L},
++            {7884373548L, 1732233600L}, {8060910775L, 1736294400L}, {8089817806L, 1736899200L}, {8454563873L, 1760304000L},
++            {8461412540L, 1760304000L},
++    };
++
++    private AuroraRegDate() {
++    }
++
++    /** {ABOUT, BEFORE or AFTER; the time in seconds} for a user ID. */
++    static long[] estimate(long id) {
++        final int last = POINTS.length - 1;
++        if (id < POINTS[0][0]) {
++            return new long[]{BEFORE, POINTS[0][1]};
++        }
++        if (id > POINTS[last][0]) {
++            return new long[]{AFTER, POINTS[last][1]};
++        }
++        int low = 0;
++        int high = last;
++        while (low < high) { // the first point whose ID is not below this one
++            final int middle = (low + high) >>> 1;
++            if (POINTS[middle][0] < id) {
++                low = middle + 1;
++            } else {
++                high = middle;
++            }
++        }
++        if (low == 0) {
++            return new long[]{ABOUT, POINTS[0][1]};
++        }
++        final long[] before = POINTS[low - 1];
++        final long[] after = POINTS[low];
++        final double ratio = (double) (id - before[0]) / (after[0] - before[0]);
++        return new long[]{ABOUT, before[1] + Math.round(ratio * (after[1] - before[1]))};
++    }
++
++    /** The middle of the month Telegram sent ("05.2021") in seconds, or -1 when it is not such a text. */
++    static long monthFromTelegram(String month) {
++        if (month == null) {
++            return -1;
++        }
++        final String[] parts = month.split("\\.");
++        if (parts.length != 2) {
++            return -1;
++        }
++        try {
++            final int m = Integer.parseInt(parts[0].trim());
++            final int y = Integer.parseInt(parts[1].trim());
++            if (m < 1 || m > 12 || y < 2013 || y > 2100) {
++                return -1;
++            }
++            final Calendar calendar = Calendar.getInstance();
++            calendar.clear();
++            calendar.set(y, m - 1, 15, 12, 0, 0);
++            return calendar.getTimeInMillis() / 1000L;
++        } catch (NumberFormatException e) {
++            return -1;
++        }
++    }
++
++    /** "May 2021" as Telegram reported it, or "≈ May 2021", "< October 2013", "> October 2025" by the table; null if it is not a user. */
++    public static String userValue(long userId, String telegramMonth) {
++        if (userId <= 0) {
++            return null;
++        }
++        try {
++            final long exact = monthFromTelegram(telegramMonth);
++            if (exact > 0) {
++                return LocaleController.formatYearMont(exact, true);
++            }
++            final long[] estimate = estimate(userId);
++            final String sign = estimate[0] == BEFORE ? "< " : estimate[0] == AFTER ? "> " : "\u2248 ";
++            return sign + LocaleController.formatYearMont(estimate[1], true);
++        } catch (Throwable ignore) {
++            return null;
++        }
++    }
++
++    /** The line of a profile's menu: "Registered: ≈ May 2021". */
++    public static String userLine(long userId, String telegramMonth) {
++        final String value = userValue(userId, telegramMonth);
++        return value == null ? null : AuroraText.t(T.REG_LABEL) + ": " + value;
++    }
++
++    /** What a tap on the line says about how sure it is. */
++    public static String userNote(String telegramMonth) {
++        return AuroraText.t(monthFromTelegram(telegramMonth) > 0 ? T.REG_NOTE_EXACT : T.REG_NOTE);
++    }
++
++    /** The line of a chat's menu: the day the person joined, or the day the chat was made (Telegram knows it exactly). */
++    public static String chatLine(int date, boolean joined) {
++        if (date <= 0) {
++            return null;
++        }
++        try {
++            return AuroraText.t(joined ? T.REG_JOINED : T.REG_CREATED) + ": " + LocaleController.formatDateChat(date, true);
++        } catch (Throwable ignore) {
++            return null;
++        }
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSend.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSend.java
 new file mode 100644
-index 000000000..35cbaa61a
+index 000000000..ad34abb53
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSend.java
 @@ -0,0 +1,98 @@
@@ -6324,10 +7186,10 @@ index 000000000..35cbaa61a
 +            if (params.retryMessageObject != null) {
 +                return; // a message that is sent again goes as it went the first time
 +            }
-+            if (AuroraConfig.sendSilent()) {
++            if (AuroraConfig.sendSilent(account)) {
 +                params.notify = false;
 +            }
-+            if (AuroraConfig.scheduleSend() && params.scheduleDate == 0 && canDelay(account, params)) {
++            if (AuroraConfig.scheduleSend(account) && params.scheduleDate == 0 && canDelay(account, params)) {
 +                final boolean file = params.photo != null || params.document != null || params.videoEditedInfo != null;
 +                params.scheduleDate = ConnectionsManager.getInstance(account).getCurrentTime() + (file ? DELAY_MEDIA_SECONDS : DELAY_SECONDS);
 +            }
@@ -6365,9 +7227,9 @@ index 000000000..35cbaa61a
 +    }
 +
 +    /** Forwarded messages: the sound switch. */
-+    public static boolean forwardNotify(boolean notify) {
++    public static boolean forwardNotify(int account, boolean notify) {
 +        try {
-+            return AuroraConfig.sendSilent() ? false : notify;
++            return AuroraConfig.sendSilent(account) ? false : notify;
 +        } catch (Throwable e) {
 +            return notify;
 +        }
@@ -6376,7 +7238,7 @@ index 000000000..35cbaa61a
 +    /** Forwarded messages: the delay switch. Returns the date the messages are scheduled for (0 = now). */
 +    public static int forwardSchedule(int account, long peer, int scheduleDate, long payStars) {
 +        try {
-+            if (scheduleDate != 0 || payStars != 0 || !AuroraConfig.scheduleSend() || !canDelayTo(account, peer)) {
++            if (scheduleDate != 0 || payStars != 0 || !AuroraConfig.scheduleSend(account) || !canDelayTo(account, peer)) {
 +                return scheduleDate;
 +            }
 +            return ConnectionsManager.getInstance(account).getCurrentTime() + DELAY_SECONDS;
@@ -6534,10 +7396,10 @@ index 000000000..a1462893e
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
 new file mode 100644
-index 000000000..e08bc746a
+index 000000000..0215b6e5c
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
-@@ -0,0 +1,786 @@
+@@ -0,0 +1,1012 @@
 +package org.telegram.ui.Aurora;
 +
 +import static org.telegram.messenger.AndroidUtilities.dp;
@@ -6555,7 +7417,11 @@ index 000000000..e08bc746a
 +
 +import org.telegram.messenger.AndroidUtilities;
 +import org.telegram.messenger.FileLog;
++import org.telegram.messenger.LocaleController;
 +import org.telegram.messenger.R;
++import org.telegram.messenger.UserConfig;
++import org.telegram.messenger.UserObject;
++import org.telegram.tgnet.TLRPC;
 +import org.telegram.ui.ActionBar.AlertDialog;
 +import org.telegram.ui.ActionBar.Theme;
 +import org.telegram.ui.ActionBar.ThemeBind;
@@ -6575,7 +7441,7 @@ index 000000000..e08bc746a
 +/**
 + * Settings → Aurora. The main screen shows the icon, the name and the version of the app and the list of topics;
 + * every topic opens a screen of its own (the same class with a topic number): ghost mode, deleted messages and edits,
-+ * look, chat and convenience, accounts and sessions, AI (Gemini).
++ * look, chat and convenience, message filters, accounts and sessions, AI (Gemini).
 + * Every switch is off until the person turns it on (the view-only switch is the one exception: it only protects
 + * the data, so it starts on); the risky ones ask to confirm the risk once,
 + * and translation asks for a Gemini key and for consent to send text to Google.
@@ -6625,6 +7491,19 @@ index 000000000..e08bc746a
 +    private static final int ID_GHOST_BUTTON = 41;
 +    private static final int ID_GEMINI_BUTTON = 42;
 +    private static final int ID_EDIT_STATUS = 43;
++    private static final int ID_CAT_FILTERS = 44;
++    private static final int ID_FILTERS = 45;
++    private static final int ID_FILTERS_CHATS = 46;
++    private static final int ID_FILTER_CASE = 47;
++    private static final int ID_FILTER_ZALGO = 48;
++    private static final int ID_FILTER_ADD = 49;
++    private static final int ID_MARK_DELETED = 50;
++    private static final int ID_MARK_EDITED = 51;
++    private static final int ID_HIDE_SHARE = 52;
++    /** The rows of the filter list are numbered from here, in the order of the list. */
++    private static final int ID_FILTER_ROW = 1000;
++    /** The account switches of the ghost mode are numbered from here, by account. */
++    private static final int ID_GHOST_ACCOUNT = 2000;
 +
 +    /** Which screen this is: the main one ({@link AuroraCategory#HUB}) or the screen of one topic. */
 +    private final int category;
@@ -6692,6 +7571,9 @@ index 000000000..e08bc746a
 +            case AuroraCategory.CHAT:
 +                fillChat(items);
 +                break;
++            case AuroraCategory.FILTERS:
++                fillFilters(items);
++                break;
 +            case AuroraCategory.ACCOUNTS:
 +                fillAccounts(items);
 +                break;
@@ -6718,6 +7600,7 @@ index 000000000..e08bc746a
 +        items.add(topic(ID_CAT_DELETED, R.drawable.msg_delete, AuroraCategory.DELETED));
 +        items.add(topic(ID_CAT_LOOK, R.drawable.msg_palette, AuroraCategory.LOOK));
 +        items.add(topic(ID_CAT_CHAT, R.drawable.msg_viewchats, AuroraCategory.CHAT));
++        items.add(topic(ID_CAT_FILTERS, R.drawable.msg_block, AuroraCategory.FILTERS));
 +        items.add(topic(ID_CAT_ACCOUNTS, R.drawable.msg_contacts, AuroraCategory.ACCOUNTS));
 +        items.add(topic(ID_CAT_AI, R.drawable.msg_ai, AuroraCategory.AI));
 +        items.add(UItem.asShadow(AuroraText.t(T.HUB_INFO)));
@@ -6742,6 +7625,37 @@ index 000000000..e08bc746a
 +        items.add(UItem.asCheck(ID_SCHEDULE_SEND, AuroraText.t(T.SCHEDULE_SEND)).setChecked(AuroraConfig.scheduleSend()));
 +        items.add(UItem.asCheck(ID_GHOST_BUTTON, AuroraText.t(T.GHOST_BUTTON)).setChecked(AuroraConfig.ghostButton()));
 +        items.add(UItem.asShadow(AuroraText.t(T.GHOST_EXTRA_INFO)));
++        fillGhostAccounts(items);
++    }
++
++    /** With two or more accounts: the ghost mode can be kept away from some of them. */
++    private void fillGhostAccounts(ArrayList<UItem> items) {
++        final ArrayList<Integer> accounts = loggedInAccounts();
++        if (accounts.size() < 2) {
++            return;
++        }
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_GHOST_ACCOUNTS)));
++        for (int account : accounts) {
++            items.add(UItem.asCheck(ID_GHOST_ACCOUNT + account, accountName(account)).setChecked(AuroraConfig.ghostFor(account)));
++        }
++        items.add(UItem.asShadow(AuroraText.t(T.GHOST_ACCOUNTS_INFO)));
++    }
++
++    private static ArrayList<Integer> loggedInAccounts() {
++        final ArrayList<Integer> out = new ArrayList<>();
++        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
++            if (UserConfig.isSlotAwake(a) && UserConfig.getInstance(a).isClientActivated()) {
++                out.add(a);
++            }
++        }
++        return out;
++    }
++
++    /** The name of the person who is logged in there, otherwise "Account 2". */
++    private static String accountName(int account) {
++        final TLRPC.User user = UserConfig.getInstance(account).getCurrentUser();
++        final String name = user == null ? null : UserObject.getUserName(user);
++        return name == null || name.trim().isEmpty() ? AuroraText.t(T.ACCOUNT_N) + " " + (account + 1) : name;
 +    }
 +
 +    /** The label of a ghost part: a pin after it while the person has pinned it (long press) so the main switch leaves it alone. */
@@ -6786,6 +7700,11 @@ index 000000000..e08bc746a
 +            items.add(UItem.asButton(ID_CLEAR_EDITS, AuroraText.t(T.CLEAR_EDITS), String.valueOf(edits)));
 +        }
 +        items.add(UItem.asShadow(AuroraText.t(T.KEEP_INFO)));
++
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_MARKS)));
++        items.add(UItem.asButton(ID_MARK_DELETED, AuroraText.t(T.MARK_DELETED), AuroraMarks.deleted()));
++        items.add(UItem.asButton(ID_MARK_EDITED, AuroraText.t(T.MARK_EDITED), AuroraMarks.edited(LocaleController.getString(R.string.EditedMessage))));
++        items.add(UItem.asShadow(AuroraText.t(T.MARKS_INFO)));
 +    }
 +
 +    private void fillLook(ArrayList<UItem> items) {
@@ -6805,6 +7724,7 @@ index 000000000..e08bc746a
 +        items.add(UItem.asCheck(ID_HIDE_KEYBOARD, AuroraText.t(T.HIDE_KEYBOARD)).setChecked(AuroraConfig.hideKeyboardOnScroll()));
 +        items.add(UItem.asCheck(ID_JUMP_START, AuroraText.t(T.JUMP_START)).setChecked(AuroraConfig.jumpToStart()));
 +        items.add(UItem.asCheck(ID_FANCY_TEXT, AuroraText.t(T.FANCY_TEXT)).setChecked(AuroraConfig.fancyText()));
++        items.add(UItem.asCheck(ID_HIDE_SHARE, AuroraText.t(T.HIDE_SHARE)).setChecked(AuroraConfig.hideShareButton()));
 +        items.add(UItem.asCheck(ID_FAST_DOWNLOADS, AuroraText.t(T.FAST_DOWNLOADS)).setChecked(AuroraConfig.fastDownloads()));
 +        items.add(UItem.asButton(ID_STICKER_SIZE, AuroraText.t(T.STICKER_SIZE), stickerLabel(AuroraConfig.stickerPercent())));
 +        items.add(UItem.asShadow(AuroraText.t(T.CHAT_INFO)));
@@ -6818,6 +7738,23 @@ index 000000000..e08bc746a
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_ADS)));
 +        items.add(UItem.asCheck(ID_ADS, AuroraText.t(T.HIDE_ADS)).setChecked(AuroraConfig.hideAds()));
 +        items.add(UItem.asShadow(AuroraText.t(T.ADS_INFO)));
++    }
++
++    private void fillFilters(ArrayList<UItem> items) {
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_FILTERS)));
++        items.add(UItem.asCheck(ID_FILTERS, AuroraText.t(T.FILTERS_ON)).setChecked(AuroraConfig.filters()));
++        items.add(UItem.asCheck(ID_FILTERS_CHATS, AuroraText.t(T.FILTERS_CHATS)).setChecked(AuroraConfig.filtersInChats()));
++        items.add(UItem.asCheck(ID_FILTER_CASE, AuroraText.t(T.FILTER_CASE)).setChecked(AuroraConfig.filterCase()));
++        items.add(UItem.asCheck(ID_FILTER_ZALGO, AuroraText.t(T.FILTER_ZALGO)).setChecked(AuroraConfig.filterZalgo()));
++        items.add(UItem.asShadow(AuroraText.t(T.FILTERS_INFO)));
++
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_FILTER_LIST)));
++        items.add(UItem.asButton(ID_FILTER_ADD, R.drawable.msg_add, AuroraText.t(T.FILTER_ADD)));
++        final ArrayList<String> filters = AuroraFilter.list();
++        for (int i = 0; i < filters.size(); i++) {
++            items.add(UItem.asButton(ID_FILTER_ROW + i, filters.get(i)));
++        }
++        items.add(UItem.asShadow(AuroraText.t(filters.isEmpty() ? T.FILTER_EMPTY : T.FILTER_LIST_INFO)));
 +    }
 +
 +    private void fillAccounts(ArrayList<UItem> items) {
@@ -6863,6 +7800,33 @@ index 000000000..e08bc746a
 +                break;
 +            case ID_CAT_CHAT:
 +                presentFragment(new AuroraSettingsActivity(AuroraCategory.CHAT));
++                break;
++            case ID_CAT_FILTERS:
++                presentFragment(new AuroraSettingsActivity(AuroraCategory.FILTERS));
++                break;
++            case ID_FILTERS:
++                flip(AuroraConfig.FILTERS);
++                break;
++            case ID_FILTERS_CHATS:
++                flip(AuroraConfig.FILTERS_CHATS);
++                break;
++            case ID_FILTER_CASE:
++                flip(AuroraConfig.FILTER_CASE);
++                break;
++            case ID_FILTER_ZALGO:
++                flip(AuroraConfig.FILTER_ZALGO);
++                break;
++            case ID_FILTER_ADD:
++                showFilterDialog(null);
++                break;
++            case ID_MARK_DELETED:
++                showMarkDialog(true);
++                break;
++            case ID_MARK_EDITED:
++                showMarkDialog(false);
++                break;
++            case ID_HIDE_SHARE:
++                flip(AuroraConfig.HIDE_SHARE);
 +                break;
 +            case ID_CAT_ACCOUNTS:
 +                presentFragment(new AuroraSettingsActivity(AuroraCategory.ACCOUNTS));
@@ -6986,6 +7950,16 @@ index 000000000..e08bc746a
 +                BulletinFactory.of(this).createSuccessBulletin(AuroraText.t(T.MARKS_CLEARED)).show();
 +                break;
 +            default:
++                if (item.id >= ID_GHOST_ACCOUNT && item.id < ID_GHOST_ACCOUNT + UserConfig.MAX_ACCOUNT_COUNT) {
++                    final int account = item.id - ID_GHOST_ACCOUNT;
++                    AuroraConfig.setGhostFor(account, !AuroraConfig.ghostFor(account));
++                    listView.adapter.update(true);
++                } else if (item.id >= ID_FILTER_ROW && item.id < ID_FILTER_ROW + AuroraFilter.MAX_FILTERS) {
++                    final ArrayList<String> filters = AuroraFilter.list();
++                    if (item.id - ID_FILTER_ROW < filters.size()) {
++                        showFilterDialog(filters.get(item.id - ID_FILTER_ROW));
++                    }
++                }
 +                break;
 +        }
 +    }
@@ -7062,6 +8036,16 @@ index 000000000..e08bc746a
 +                return AuroraConfig.viewOnlyMode();
 +            case AuroraConfig.SESSION_LABEL:
 +                return AuroraConfig.sessionLabel();
++            case AuroraConfig.FILTERS:
++                return AuroraConfig.filters();
++            case AuroraConfig.FILTERS_CHATS:
++                return AuroraConfig.filtersInChats();
++            case AuroraConfig.FILTER_CASE:
++                return AuroraConfig.filterCase();
++            case AuroraConfig.FILTER_ZALGO:
++                return AuroraConfig.filterZalgo();
++            case AuroraConfig.HIDE_SHARE:
++                return AuroraConfig.hideShareButton();
 +            default:
 +                return false;
 +        }
@@ -7247,6 +8231,110 @@ index 000000000..e08bc746a
 +        }
 +    }
 +
++    /** What a short input dialog does with the text it is given. */
++    private interface TextSave {
++        void save(CharSequence text);
++    }
++
++    /** A dialog with one line of input; {@code neutral} (when not null) is a third button, such as "Delete". */
++    private void showInputDialog(T title, T prompt, T hint, String initial, int maxLength, TextSave onSave, String neutral, Runnable onNeutral) {
++        final Context context = getParentActivity();
++        if (context == null) {
++            return;
++        }
++        final AlertDialog.Builder builder = new AlertDialog.Builder(context, getResourceProvider());
++        builder.setTitle(AuroraText.t(title));
++
++        final LinearLayout container = new LinearLayout(context);
++        container.setOrientation(LinearLayout.VERTICAL);
++
++        final TextView messageView = new TextView(context);
++        messageView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
++        messageView.setText(AuroraText.t(prompt));
++        ThemeBind.textColor(messageView, Theme.key_dialogTextBlack, getResourceProvider());
++        container.addView(messageView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 24, 5, 24, 12));
++
++        final EditTextBoldCursor editText = new EditTextBoldCursor(context) {
++            @Override
++            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(dp(36), MeasureSpec.EXACTLY));
++            }
++        };
++        editText.setInputType(InputType.TYPE_CLASS_TEXT);
++        editText.setFilters(new InputFilter[]{new InputFilter.LengthFilter(maxLength)});
++        editText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
++        editText.setSingleLine(true);
++        editText.setFocusable(true);
++        ThemeBind.textColor(editText, Theme.key_dialogTextBlack, getResourceProvider());
++        ThemeBind.editHintColor(editText, Theme.key_groupcreate_hintText, getResourceProvider());
++        ThemeBind.cursorColor(editText, Theme.key_chat_messagePanelCursor);
++        editText.setHintText(AuroraText.t(hint));
++        ThemeBind.lineColors(editText, Theme.key_windowBackgroundWhiteInputField, Theme.key_windowBackgroundWhiteInputFieldActivated, Theme.key_text_RedRegular, getResourceProvider());
++        editText.setImeOptions(EditorInfo.IME_ACTION_DONE);
++        editText.setBackgroundDrawable(null);
++        editText.setText(initial);
++        container.addView(editText, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 36, 24, 0, 24, 0));
++
++        builder.setView(container);
++        builder.setWidth(dp(292));
++        builder.setPositiveButton(AuroraText.t(T.SAVE), (dialog, which) -> onSave.save(editText.getText()));
++        if (neutral != null) {
++            builder.setNeutralButton(neutral, (dialog, which) -> onNeutral.run());
++        }
++        builder.setNegativeButton(AuroraText.t(T.CANCEL), null);
++
++        final AlertDialog dialog = builder.create();
++        editText.setOnEditorActionListener((v, actionId, event) -> {
++            if (actionId == EditorInfo.IME_ACTION_DONE) {
++                dialog.dismiss();
++                onSave.save(editText.getText());
++                return true;
++            }
++            return false;
++        });
++        dialog.setOnShowListener(d -> {
++            editText.requestFocus();
++            AndroidUtilities.showKeyboard(editText);
++        });
++        showDialog(dialog, d -> AndroidUtilities.hideKeyboard(editText));
++        editText.setSelection(editText.getText().length());
++    }
++
++    /** A new filter ({@code old} is null) or a change of one, with "Delete". An empty line changes nothing. */
++    private void showFilterDialog(String old) {
++        showInputDialog(old == null ? T.FILTER_NEW : T.FILTER_EDIT, T.FILTER_PROMPT, T.FILTER_HINT, old == null ? "" : old, AuroraFilter.MAX_LENGTH,
++                text -> {
++                    if (AuroraFilter.clean(text == null ? "" : text.toString()).isEmpty()) {
++                        return;
++                    }
++                    final T error = old == null ? AuroraFilter.add(text.toString()) : AuroraFilter.edit(old, text.toString());
++                    if (error != null) {
++                        BulletinFactory.of(this).createErrorBulletin(AuroraText.t(error)).show();
++                        return;
++                    }
++                    listView.adapter.update(true);
++                },
++                old == null ? null : AuroraText.t(T.FILTER_DELETE),
++                () -> {
++                    AuroraFilter.remove(old);
++                    listView.adapter.update(true);
++                });
++    }
++
++    /** The word in the "deleted" badge ({@code deleted}) or the word for "edited". An empty line brings back the usual one. */
++    private void showMarkDialog(boolean deleted) {
++        showInputDialog(deleted ? T.MARK_DELETED : T.MARK_EDITED, T.MARK_PROMPT, T.MARK_HINT,
++                deleted ? AuroraConfig.markDeleted() : AuroraConfig.markEdited(), AuroraMarks.MAX,
++                text -> {
++                    if (deleted) {
++                        AuroraMarks.setDeleted(text);
++                    } else {
++                        AuroraMarks.setEdited(text);
++                    }
++                    listView.adapter.update(true);
++                }, null, null);
++    }
++
 +    private void toggle(String key) {
 +        final boolean turnOn = !isOn(key);
 +        confirmRiskThen(turnOn, () -> {
@@ -7326,10 +8414,10 @@ index 000000000..e08bc746a
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
 new file mode 100644
-index 000000000..227cb6ae9
+index 000000000..cc90db489
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,433 @@
 +package org.telegram.ui.Aurora;
 +
 +import java.util.Locale;
@@ -7649,6 +8737,60 @@ index 000000000..227cb6ae9
 +
 +        PROFILE_COPY_ID("Копіювати ID", "Copy ID"),
 +        PROFILE_ID_COPIED("ID скопійовано", "ID copied"),
++
++        REG_LABEL("Реєстрація", "Registered"),
++        REG_JOINED("Ви приєдналися", "You joined"),
++        REG_CREATED("Створено", "Created"),
++        REG_NOTE("Telegram не показує дату реєстрації. Це оцінка за номером ID, вона може помилятися на кілька місяців. "
++                + "Дані нікуди не надсилаються.",
++                "Telegram does not show the registration date. This is an estimate from the ID number and can be a few months off. "
++                + "Nothing is sent anywhere."),
++        REG_NOTE_EXACT("Цей місяць повідомив сам Telegram.", "Telegram itself reported this month."),
++        D_REG("Реєстрація відправника", "Sender registered"),
++
++        CAT_FILTERS("Фільтри повідомлень", "Message filters"),
++        HEADER_FILTERS("Фільтри", "Filters"),
++        FILTERS_ON("Ховати повідомлення за фільтрами", "Hide messages that match the filters"),
++        FILTERS_CHATS("Також у чатах і групах", "Also in chats and groups"),
++        FILTER_CASE("Враховувати регістр літер", "Match letter case"),
++        FILTER_ZALGO("Ховати «Zalgo» (літери зі стосами значків)", "Hide “Zalgo” text (letters with stacks of marks)"),
++        FILTERS_INFO("Повідомлення з потрібним словом чи фразою замінюється приміткою «Приховано фільтром»; у його меню є «Показати приховане». "
++                + "Фільтр бачить текст, підписи й посилання, сховані за словами. В альбомах ховається лише підпис. "
++                + "Без перемикача «Також у чатах і групах» фільтри діють лише на пости каналів. Ваші повідомлення не ховаються; сповіщення не змінюються. "
++                + "Регулярний вираз беріть у косі риски, наприклад /знижк[аи] до [0-9]+/. Зміни видно в чатах, які відкриєте після цього.",
++                "A message with a listed word or phrase is replaced by the note “Hidden by a filter”; its menu has “Show the hidden message”. "
++                + "The filters see the text, captions and links hidden behind words. In an album only the caption is hidden. "
++                + "Without “Also in chats and groups” the filters work on channel posts only. Your own messages are never hidden; notifications are not changed. "
++                + "Put a regular expression between slashes, for example /sale up to [0-9]+/. Changes show in chats you open afterwards."),
++        HEADER_FILTER_LIST("Список фільтрів", "Filter list"),
++        FILTER_ADD("Додати фільтр", "Add a filter"),
++        FILTER_EMPTY("Фільтрів ще немає.", "No filters yet."),
++        FILTER_LIST_INFO("Дотик змінює або видаляє фільтр.", "Tap a filter to change or delete it."),
++        FILTER_NEW("Новий фільтр", "New filter"),
++        FILTER_EDIT("Фільтр", "Filter"),
++        FILTER_PROMPT("Слово чи фраза. Регулярний вираз візьміть у косі риски: /вираз/.", "A word or a phrase. Put a regular expression between slashes: /expression/."),
++        FILTER_HINT("слово, фраза або /вираз/", "word, phrase or /expression/"),
++        FILTER_DELETE("Видалити", "Delete"),
++        FILTER_BAD("Цей вираз неправильний або може зависати. Спростіть його.", "This expression is not valid or could freeze the app. Make it simpler."),
++        FILTER_DUPLICATE("Такий фільтр уже є", "This filter already exists"),
++        FILTER_FULL("Забагато фільтрів: найбільше 100", "Too many filters: 100 at most"),
++        FILTER_NOTE("Приховано фільтром", "Hidden by a filter"),
++        FILTER_SHOW("Показати приховане", "Show the hidden message"),
++        FILTER_SHOWN_TITLE("Приховане повідомлення", "Hidden message"),
++
++        HEADER_MARKS("Свої слова", "Your own words"),
++        MARK_DELETED("Слово в позначці «видалено»", "Word in the “deleted” badge"),
++        MARK_EDITED("Слово «змінено» біля часу", "Word for “edited” next to the time"),
++        MARK_PROMPT("Коротке слово, до 16 символів. Порожнє поле повертає стандартне.", "A short word, up to 16 characters. Leave it empty to bring back the usual one."),
++        MARK_HINT("Наприклад: стерто", "For example: erased"),
++        MARKS_INFO("Своє слово видно в чатах, які відкриєте після зміни.", "Your word shows in chats you open after the change."),
++
++        HEADER_GHOST_ACCOUNTS("Привид по акаунтах", "Ghost mode by account"),
++        ACCOUNT_N("Акаунт", "Account"),
++        GHOST_ACCOUNTS_INFO("Вимкніть акаунт, щоб режим привида (і відправка без звуку та відкладена) на ньому не діяв; інші акаунти лишаються під привидом.",
++                "Turn an account off to keep the ghost mode (silent and delayed sending too) away from it; the other accounts stay in ghost mode."),
++
++        HIDE_SHARE("Прибрати стрілку «переслати» біля постів", "Hide the share arrow next to posts"),
 +
 +        ICON_AURORA("Аврора", "Aurora"),
 +        ICON_VIOLET("Фіолет", "Violet"),
@@ -8484,7 +9626,7 @@ index 291afe9ef..083b18dc0 100644
              setSelected(LauncherIconController.isEnabled(icon), false);
          }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
-index a96c7d9d9..58163559d 100644
+index a96c7d9d9..5592960ff 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
 @@ -1771,6 +1771,12 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
@@ -8500,7 +9642,17 @@ index a96c7d9d9..58163559d 100644
      public final ChatMessageTransitionParams transitionParams = new ChatMessageTransitionParams(this);
      boolean edited;
      boolean imageDrawn;
-@@ -9017,10 +9023,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -6483,6 +6489,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+                 if (isPinnedChat || drawSideButton == 1 && (messageObject.messageOwner.fwd_from != null && !messageObject.isOutOwner() && messageObject.messageOwner.fwd_from.saved_from_peer != null && messageObject.getDialogId() == UserConfig.getInstance(currentAccount).getClientUserId() || messageObject.isSaved)) {
+                     drawSideButton = 2;
+                 }
++                if (drawSideButton == 1 && org.telegram.ui.Aurora.AuroraConfig.hideShareButton()) {
++                    drawSideButton = 0; // Aurora: no "forward" arrow next to posts (the message menu still forwards)
++                }
+             }
+             drawSummarizeButton = TranslateController.isSummarizable(messageObject);
+             if (isCompactMode()) {
+@@ -9017,10 +9026,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                      }
                      float maxHeight;
                      int maxWidth;
@@ -8514,7 +9666,7 @@ index a96c7d9d9..58163559d 100644
                      }
                      String filter;
                      if (messageObject.isAnimatedEmoji() || messageObject.isDice()) {
-@@ -15631,6 +15638,14 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -15631,6 +15641,14 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
       * before a cell lays it out (RichWidgetBlock#estimateSafeArea).
       */
      public static String timeString(MessageObject current, MessageObject message, boolean edited, int editDate) {
@@ -8529,7 +9681,16 @@ index a96c7d9d9..58163559d 100644
          if (current.notime || current.isSponsored() || current.isQuickReply() || current.isWelcomeMessage()) {
              return "";
          } else if (current.scheduled && current.messageOwner.date == 0x7FFFFFFE) {
-@@ -15725,7 +15740,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -15646,7 +15664,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+                 }
+                 return LocaleController.formatPmEditedDate(editDate);
+             }
+-            return getString(R.string.EditedMessage) + " " + LocaleController.getInstance().getFormatterDay().format((long) (message.messageOwner.date) * 1000);
++            return org.telegram.ui.Aurora.AuroraMarks.edited(getString(R.string.EditedMessage)) + " " + LocaleController.getInstance().getFormatterDay().format((long) (message.messageOwner.date) * 1000);
+         } else if (current.isSaved && current.messageOwner.fwd_from != null && (current.messageOwner.fwd_from.date != 0 || current.messageOwner.fwd_from.saved_date != 0)
+                 // A widget keeps its time alone in Saved Messages: the pill over its corner stays short.
+                 && !(MessageObject.getMedia(current.messageOwner) instanceof TLRPC.TL_messageMediaWidget)) {
+@@ -15725,7 +15743,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                  }
              }
          }
@@ -8538,7 +9699,7 @@ index a96c7d9d9..58163559d 100644
          if (currentMessageObject.messageOwner.video_processing_pending) {
              timeString = formatString(R.string.ScheduledTimeApprox, timeString);
          }
-@@ -15740,6 +15755,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -15740,6 +15758,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
          } else {
              currentTimeString = timeString;
          }
@@ -8549,7 +9710,7 @@ index a96c7d9d9..58163559d 100644
          if (currentMessageObject.isStakedDice()) {
              currentTimeString = TextUtils.concat("💎", StarsIntroActivity.formatTON(currentMessageObject.getStakedDiceAmount()), "  ", currentTimeString);
              currentTimeString = StarsIntroActivity.replaceDiamond(currentTimeString, 0.55f, null, 0, dp(-.33f), 1.05f);
-@@ -15769,7 +15788,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -15769,7 +15791,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                  currentTimeString = TextUtils.concat(formatString(R.string.MessageScheduledRepeatSeconds, period), ", ", currentTimeString);
              }
          }
@@ -8558,7 +9719,7 @@ index a96c7d9d9..58163559d 100644
          if (currentMessageObject.scheduled && currentMessageObject.messageOwner.date == 0x7FFFFFFE || currentMessageObject.notime) {
              timeWidth -= dp(8);
          }
-@@ -18241,6 +18260,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -18241,6 +18263,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                      }
                  }
              }
@@ -8566,7 +9727,7 @@ index a96c7d9d9..58163559d 100644
          }
          if (currentMessageObject != null && currentMessageObject.isRoundVideo()) {
              currentBackgroundDrawable.setRoundingRadius(0);
-@@ -18250,6 +18270,30 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -18250,6 +18273,30 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
          return true;
      }
  
@@ -8597,6 +9758,19 @@ index a96c7d9d9..58163559d 100644
      private void animateCheckboxTranslation() {
          if (checkBoxVisible || checkBoxAnimationInProgress) {
              if (checkBoxVisible && checkBoxAnimationProgress == 1.0f || !checkBoxVisible && checkBoxAnimationProgress == 0.0f) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageTransitionParams.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageTransitionParams.java
+index c06184f02..60d1d2853 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageTransitionParams.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageTransitionParams.java
+@@ -538,7 +538,7 @@ public class ChatMessageTransitionParams {
+             }
+         }
+         if (cell.edited && !lastDrawingEdited && cell.timeLayout != null) {
+-            String editedStr = getString("EditedMessage", R.string.EditedMessage);
++            String editedStr = org.telegram.ui.Aurora.AuroraMarks.edited(getString("EditedMessage", R.string.EditedMessage));
+             CharSequence text = cell.timeLayout.getText();
+             int i = text.toString().indexOf(editedStr);
+             if (i >= 0) {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java
 index 7132ddc0a..c422f1acc 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java
@@ -8624,7 +9798,7 @@ index 0ff4d685b..5f2c9d4a6 100644
                          Theme.chat_instantViewRectPaint.setColor(0x2bb0b5ba);
                          canvas.drawRoundRect(rect, AndroidUtilities.dp(6), AndroidUtilities.dp(6), Theme.chat_instantViewRectPaint);
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
-index 64cc01d7f..cf730fd02 100644
+index 64cc01d7f..d34dacfb1 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 @@ -321,6 +321,7 @@ import org.telegram.ui.Components.spoilers.SpoilerEffect;
@@ -8645,17 +9819,18 @@ index 64cc01d7f..cf730fd02 100644
      private ActionBarMenuItem searchIconItem;
      private ActionBarMenu.LazyItem audioCallIconItem;
      private boolean searchItemVisible;
-@@ -1302,6 +1306,9 @@ public class ChatActivity extends BaseFragment implements
+@@ -1302,6 +1306,10 @@ public class ChatActivity extends BaseFragment implements
      public final static int OPTION_SEND_MONEY = 117;
      public final static int OPTION_STOP_LIVE_LOCATION = 118;
      public final static int OPTION_GIFT_ONCHAIN_OFFER_DECLINE = 119;
 +    public final static int OPTION_AURORA_DETAILS = 9301;
 +    public final static int OPTION_AURORA_HISTORY = 9302;
 +    public final static int OPTION_AURORA_TRANSLATE = 9303;
++    public final static int OPTION_AURORA_REVEAL = 9304;
  
      private final static int[] allowedNotificationsDuringChatListAnimations = new int[]{
              NotificationCenter.messagesRead,
-@@ -1717,6 +1724,10 @@ public class ChatActivity extends BaseFragment implements
+@@ -1717,6 +1725,10 @@ public class ChatActivity extends BaseFragment implements
      private final static int open_forum = 61;
  
      private final static int translate = 62;
@@ -8666,7 +9841,7 @@ index 64cc01d7f..cf730fd02 100644
      private final static int scheduled = 63;
      private final static int edit_quick_reply = 64;
  
-@@ -2964,6 +2975,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -2964,6 +2976,7 @@ public class ChatActivity extends BaseFragment implements
              .add(NotificationCenter.didLoadSendAsPeers)
              .add(NotificationCenter.closeChatActivity)
              .add(NotificationCenter.messagesDeleted)
@@ -8674,7 +9849,7 @@ index 64cc01d7f..cf730fd02 100644
              .add(NotificationCenter.historyCleared)
              .add(NotificationCenter.messageReceivedByServer)
              .add(NotificationCenter.messageReceivedByAck)
-@@ -4089,6 +4101,15 @@ public class ChatActivity extends BaseFragment implements
+@@ -4089,6 +4102,15 @@ public class ChatActivity extends BaseFragment implements
                      if (!getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId(), true)) {
                          updateTopPanel(true);
                      }
@@ -8690,7 +9865,7 @@ index 64cc01d7f..cf730fd02 100644
                  } else if (id == call || id == video_call) {
                      if (currentUser != null && getParentActivity() != null) {
                          VoIPHelper.startCall(currentUser, id == video_call, userInfo != null && userInfo.video_calls_available, getParentActivity(), getMessagesController().getUserFull(currentUser.id), getAccountInstance());
-@@ -4297,7 +4318,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -4297,7 +4319,7 @@ public class ChatActivity extends BaseFragment implements
              });
              getConnectionsManager().bindRequestToGuid(req, classGuid);
          } else {
@@ -8699,7 +9874,7 @@ index 64cc01d7f..cf730fd02 100644
              actionBar.createMenu().bringToFront();
          }
          actionBar.setOnActionModeFactorChangeListener(() -> {
-@@ -4370,12 +4391,16 @@ public class ChatActivity extends BaseFragment implements
+@@ -4370,12 +4392,16 @@ public class ChatActivity extends BaseFragment implements
                  userFull = getMessagesController().getUserFull(currentUser.id);
              }
              createTopicsPanelItem(menu);
@@ -8716,7 +9891,7 @@ index 64cc01d7f..cf730fd02 100644
                  }
  
                  @Override
-@@ -4498,6 +4523,15 @@ public class ChatActivity extends BaseFragment implements
+@@ -4498,6 +4524,15 @@ public class ChatActivity extends BaseFragment implements
              }
              translateItem = headerItem.lazilyAddSubItem(translate, R.drawable.msg_translate, LocaleController.getString(R.string.TranslateMessage));
              updateTranslateItemVisibility();
@@ -8732,7 +9907,7 @@ index 64cc01d7f..cf730fd02 100644
              if (currentChat != null && !currentChat.creator && !ChatObject.hasAdminRights(currentChat)) {
                  headerItem.lazilyAddSubItem(report, R.drawable.msg_report, LocaleController.getString(R.string.ReportChat));
              }
-@@ -6982,6 +7016,9 @@ public class ChatActivity extends BaseFragment implements
+@@ -6982,6 +7017,9 @@ public class ChatActivity extends BaseFragment implements
                      if (searchOtherButton != null && searchOtherButton.getVisibility() == View.VISIBLE && isKeyboardVisible()) {
                          AndroidUtilities.hideKeyboard(getParentActivity().getCurrentFocus());
                      }
@@ -8742,7 +9917,7 @@ index 64cc01d7f..cf730fd02 100644
                      releaseNewsAnchor();
                      if (newState == RecyclerView.SCROLL_STATE_SETTLING) {
                          wasManualScroll = true;
-@@ -8669,6 +8706,10 @@ public class ChatActivity extends BaseFragment implements
+@@ -8669,6 +8707,10 @@ public class ChatActivity extends BaseFragment implements
          bottomChannelButtonsLayout.getContainer().addView(bottomOverlayLinksText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.CENTER));
          ThemeBind.selectorBackground(bottomOverlayLinksText, Theme.createSelectorDrawable(getThemedColor(Theme.key_listSelector), Theme.RIPPLE_MASK_ALL), null, ThemeBind.of(Theme.key_listSelector), getResourceProvider());
          bottomOverlayLinksText.setOnClickListener(v -> {
@@ -8753,7 +9928,7 @@ index 64cc01d7f..cf730fd02 100644
              if (chatMode == MODE_DEFAULT && getMessagesController().config.freezeUntilDate.get() > getConnectionsManager().getCurrentTime() && !AccountFrozenAlert.isSpamBot(currentAccount, currentUser)) {
                  AccountFrozenAlert.show(getContext(), currentAccount, getResourceProvider());
              }
-@@ -10094,7 +10135,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -10094,7 +10136,7 @@ public class ChatActivity extends BaseFragment implements
          translateButton = new TranslateButton(getContext(), this, themeDelegate) {
              @Override
              protected void onButtonClick() {
@@ -8762,7 +9937,7 @@ index 64cc01d7f..cf730fd02 100644
                      getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId());
                  } else {
                      MessagesController.getNotificationsSettings(currentAccount).edit().putInt("dialog_show_translate_count" + getDialogId(), 14).commit();
-@@ -11952,6 +11993,50 @@ public class ChatActivity extends BaseFragment implements
+@@ -11952,6 +11994,50 @@ public class ChatActivity extends BaseFragment implements
          getMediaDataController().searchMessagesInChat(searchingQuery = "", dialog_id, mergeDialogId, classGuid, 0, threadMessageId, searchingUserMessages, searchingChatMessages, searchingReaction);
      }
  
@@ -8813,7 +9988,7 @@ index 64cc01d7f..cf730fd02 100644
      private void updateTranslateItemVisibility() {
          if (translateItem == null) {
              return;
-@@ -19523,11 +19608,11 @@ public class ChatActivity extends BaseFragment implements
+@@ -19523,11 +19609,11 @@ public class ChatActivity extends BaseFragment implements
                      if (avatarContainer != null && avatarContainer.getLayoutParams() != null) {
                          // a saved chat has no menu button, but may have the sidebar's button next to the search
                          final boolean oneIcon = chatMode == MODE_SAVED && (topicsPanelItem == null || topicsPanelItem.getVisibility() != View.VISIBLE);
@@ -8827,7 +10002,7 @@ index 64cc01d7f..cf730fd02 100644
                      }
                  }
                  if (showSearchAsIcon) {
-@@ -23249,6 +23334,10 @@ public class ChatActivity extends BaseFragment implements
+@@ -23249,6 +23335,10 @@ public class ChatActivity extends BaseFragment implements
              }
          } else if (id == NotificationCenter.didUpdateConnectionState) {
              int state = ConnectionsManager.getInstance(account).getConnectionState();
@@ -8838,7 +10013,7 @@ index 64cc01d7f..cf730fd02 100644
          } else if (id == NotificationCenter.chatOnlineCountDidLoad) {
              Long chatId = (Long) args[0];
              if (chatInfo == null || currentChat == null || currentChat.id != chatId) {
-@@ -23634,6 +23723,8 @@ public class ChatActivity extends BaseFragment implements
+@@ -23634,6 +23724,8 @@ public class ChatActivity extends BaseFragment implements
              if (updated && chatAdapter != null) {
                  chatAdapter.notifyDataSetChanged(false);
              }
@@ -8847,7 +10022,7 @@ index 64cc01d7f..cf730fd02 100644
          } else if (id == NotificationCenter.messagesDeleted) {
              boolean scheduled = (Boolean) args[2];
              if (scheduled != (chatMode == MODE_SCHEDULED)) {
-@@ -25631,6 +25722,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -25631,6 +25723,7 @@ public class ChatActivity extends BaseFragment implements
              }
  
              updateTopPanel(true);
@@ -8855,7 +10030,7 @@ index 64cc01d7f..cf730fd02 100644
              if (chatListView != null && chatAdapter != null) {
                  boolean updatedPinned = false;
                  saveGeneralScroll();
-@@ -27773,6 +27865,23 @@ public class ChatActivity extends BaseFragment implements
+@@ -27773,6 +27866,23 @@ public class ChatActivity extends BaseFragment implements
          return sponsoredMessagesCount;
      }
  
@@ -8879,7 +10054,7 @@ index 64cc01d7f..cf730fd02 100644
      private void processDeletedMessages(ArrayList<Integer> markAsDeletedMessages, long channelId, boolean sent) {
          processDeletedMessages(markAsDeletedMessages, channelId, sent, true);
      }
-@@ -28175,6 +28284,9 @@ public class ChatActivity extends BaseFragment implements
+@@ -28175,6 +28285,9 @@ public class ChatActivity extends BaseFragment implements
              if (old == null || remove && !ignoreDateCheckBeforeRemove && old.messageOwner.date != messageObject.messageOwner.date || messageObject.scheduled && chatMode != MODE_SCHEDULED) {
                  continue;
              }
@@ -8889,7 +10064,7 @@ index 64cc01d7f..cf730fd02 100644
              if (remove) {
                  messageObjects.remove(a);
                  a--;
-@@ -29119,6 +29231,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -29119,6 +29232,7 @@ public class ChatActivity extends BaseFragment implements
              }
          }
          fillActionModeMenu(menu, currentEncryptedChat, true, true);
@@ -8897,7 +10072,7 @@ index 64cc01d7f..cf730fd02 100644
          return true;
      }
  
-@@ -29196,7 +29309,22 @@ public class ChatActivity extends BaseFragment implements
+@@ -29196,7 +29310,22 @@ public class ChatActivity extends BaseFragment implements
          boolean showSuggestButton = false;
          boolean showSearchButton = chatMode == MODE_DEFAULT && ChatObject.isChannelOrGiga(currentChat);
          boolean showGigaGroupButton = false;
@@ -8921,7 +10096,7 @@ index 64cc01d7f..cf730fd02 100644
              if (bottomOverlayStartButton != null) {
                  bottomOverlayStartButton.setVisibility(View.INVISIBLE);
              }
-@@ -30681,7 +30809,7 @@ public class ChatActivity extends BaseFragment implements
+@@ -30681,7 +30810,7 @@ public class ChatActivity extends BaseFragment implements
  
          boolean showRestartTopic = !isInPreviewMode() && forumTopic != null && forumTopic.closed && !forumTopic.hidden && ChatObject.canManageTopic(currentAccount, currentChat, forumTopic);
          boolean showTranslate = (
@@ -8930,7 +10105,7 @@ index 64cc01d7f..cf730fd02 100644
                  getMessagesController().getTranslateController().isDialogTranslatable(getDialogId()) && !getMessagesController().getTranslateController().isTranslateDialogHidden(getDialogId()) :
                  !getMessagesController().premiumFeaturesBlocked() && preferences.getInt("dialog_show_translate_count" + did, 5) <= 0
          ) || DEBUG_TOP_PANELS;
-@@ -31268,7 +31396,10 @@ public class ChatActivity extends BaseFragment implements
+@@ -31268,7 +31397,10 @@ public class ChatActivity extends BaseFragment implements
          }
          if (avatarContainer != null) {
              avatarContainer.setOccupyStatusBar(!value);
@@ -8942,7 +10117,7 @@ index 64cc01d7f..cf730fd02 100644
          }
          if (chatActivityEnterView != null) {
              chatActivityEnterView.setVisibility(!value ? View.VISIBLE : View.INVISIBLE);
-@@ -35671,6 +35802,18 @@ public class ChatActivity extends BaseFragment implements
+@@ -35671,6 +35803,22 @@ public class ChatActivity extends BaseFragment implements
                  getMediaDataController().addRecentSticker(MediaDataController.TYPE_FAVE, selectedObject, selectedObject.getDocument(), (int) (System.currentTimeMillis() / 1000), true);
                  break;
              }
@@ -8958,13 +10133,22 @@ index 64cc01d7f..cf730fd02 100644
 +                org.telegram.ui.Aurora.AuroraGemini.translateMessage(this, selectedObject);
 +                break;
 +            }
++            case OPTION_AURORA_REVEAL: {
++                org.telegram.ui.Aurora.AuroraFilterDialog.show(this, org.telegram.ui.Aurora.AuroraFilter.hiddenText(selectedObject, selectedObjectGroup));
++                break;
++            }
              case OPTION_COPY_LINK: {
                  TLRPC.TL_channels_exportMessageLink req = new TLRPC.TL_channels_exportMessageLink();
                  if (selectedObject == replyingMessageObject && isComments) {
-@@ -47464,6 +47607,21 @@ public class ChatActivity extends BaseFragment implements
+@@ -47464,6 +47612,26 @@ public class ChatActivity extends BaseFragment implements
                      options.add(OPTION_COPY_LINK);
                      icons.add(R.drawable.msg_link);
                  }
++                if (org.telegram.ui.Aurora.AuroraFilter.hiddenText(selectedObject, selectedObjectGroup) != null) {
++                    items.add(org.telegram.ui.Aurora.AuroraText.t(org.telegram.ui.Aurora.AuroraText.T.FILTER_SHOW));
++                    options.add(OPTION_AURORA_REVEAL);
++                    icons.add(R.drawable.msg_message);
++                }
 +                if (org.telegram.ui.Aurora.AuroraConfig.messageDetails() && selectedObject != null && selectedObject.messageOwner != null && !selectedObject.isSponsored()) {
 +                    items.add(org.telegram.ui.Aurora.AuroraText.t(org.telegram.ui.Aurora.AuroraText.T.DETAILS));
 +                    options.add(OPTION_AURORA_DETAILS);
@@ -9207,7 +10391,7 @@ index cb6f2e2a7..b606530f6 100644
  			AccountFrozenAlert.show(accountInstance == null ? UserConfig.selectedAccount : accountInstance.getCurrentAccount());
  			return;
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
-index c986ae7d6..db7a16c6e 100644
+index c986ae7d6..059d04acb 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
 @@ -357,6 +357,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
@@ -9265,7 +10449,7 @@ index c986ae7d6..db7a16c6e 100644
              passcodeItem = menu.addItem(1, R.drawable.outline_header_lock_24);
              passcodeItem.setContentDescription(getString(R.string.AccDescrPasscodeLock));
  
-+            auroraGhostItem = menu.addItem(aurora_ghost, org.telegram.ui.Aurora.AuroraConfig.ghostActive() ? R.drawable.aurora_ghost_on : R.drawable.aurora_ghost);
++            auroraGhostItem = menu.addItem(aurora_ghost, org.telegram.ui.Aurora.AuroraGhost.activeFor(currentAccount) ? R.drawable.aurora_ghost_on : R.drawable.aurora_ghost);
 +            auroraGhostItem.setContentDescription(org.telegram.ui.Aurora.AuroraText.t(org.telegram.ui.Aurora.AuroraText.T.GHOST_BUTTON_DESC));
 +            auroraGhostItem.setOnLongClickListener(v -> {
 +                presentFragment(new org.telegram.ui.Aurora.AuroraSettingsActivity(org.telegram.ui.Aurora.AuroraCategory.GHOST));
@@ -9377,7 +10561,7 @@ index c986ae7d6..db7a16c6e 100644
 +        if (auroraGhostItem == null) {
 +            return;
 +        }
-+        auroraGhostItem.setIcon(org.telegram.ui.Aurora.AuroraConfig.ghostActive() ? R.drawable.aurora_ghost_on : R.drawable.aurora_ghost, animated);
++        auroraGhostItem.setIcon(org.telegram.ui.Aurora.AuroraGhost.activeFor(currentAccount) ? R.drawable.aurora_ghost_on : R.drawable.aurora_ghost, animated);
 +        checkUi_itemGhostVisibility();
 +    }
 +
@@ -12257,21 +13441,26 @@ index f1e253a8d..8a584cbb9 100644
                          NotificationsController.getInstance(a).showNotifications();
                      } else {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
-index 9c844fe93..e06325163 100644
+index 9c844fe93..ae848e71a 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
-@@ -615,6 +615,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+@@ -615,6 +615,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
      private final static int edit_color = 40;
      private final static int edit_profile = 41;
      private final static int copy_link_profile = 42;
 +    private final static int aurora_copy_id = 9201;
++    private final static int aurora_reg_date = 9202;
      private final static int set_username = 43;
      private final static int bot_privacy = 44;
      private final static int delete_group = 45;
-@@ -3262,6 +3263,11 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+@@ -3262,6 +3264,15 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
  //                        return;
  //                    }
                      presentFragment(new PeerColorActivity(0).startOnProfile().setOnApplied(ProfileActivity.this));
++                } else if (id == aurora_reg_date) {
++                    if (userId != 0) { // a chat's day is exact, an account's one is explained
++                        BulletinFactory.of(ProfileActivity.this).createSimpleBulletin(R.raw.info, org.telegram.ui.Aurora.AuroraRegDate.userNote(auroraRegistrationMonth()), 5).show();
++                    }
 +                } else if (id == aurora_copy_id) {
 +                    final String copiedId = auroraProfileId();
 +                    if (copiedId != null && AndroidUtilities.addToClipboard(copiedId)) {
@@ -12280,7 +13469,7 @@ index 9c844fe93..e06325163 100644
                  } else if (id == copy_link_profile) {
                      TLRPC.User user = getMessagesController().getUser(userId);
                      if (AndroidUtilities.addToClipboard(getMessagesController().linkPrefix + "/" + UserObject.getPublicUsername(user))) {
-@@ -12991,6 +12997,18 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+@@ -12991,6 +13002,32 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
          return color;
      }
  
@@ -12296,10 +13485,24 @@ index 9c844fe93..e06325163 100644
 +        return null;
 +    }
 +
++    /** The month of registration Telegram sent with the profile, null when it did not. */
++    private String auroraRegistrationMonth() {
++        return userInfo != null && userInfo.settings != null ? userInfo.settings.registration_month : null;
++    }
++
++    /** When this account was registered, or the day this chat was made or the person joined it; null when nothing is known. */
++    private String auroraDateLine() {
++        if (userId != 0) {
++            return org.telegram.ui.Aurora.AuroraRegDate.userLine(userId, auroraRegistrationMonth());
++        }
++        final TLRPC.Chat chat = chatId == 0 ? null : getMessagesController().getChat(chatId);
++        return chat == null ? null : org.telegram.ui.Aurora.AuroraRegDate.chatLine(chat.date, ChatObject.isChannel(chat) && ChatObject.isInChat(chat));
++    }
++
      private void createActionBarMenu(boolean animated) {
          if (actionBar == null || otherItem == null) {
              return;
-@@ -13257,6 +13275,12 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+@@ -13257,6 +13294,16 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
              otherItem.hideSubItem(gallery_menu_save);
          }
  
@@ -12308,11 +13511,15 @@ index 9c844fe93..e06325163 100644
 +        if (auroraId != null) {
 +            otherItem.addSubItem(aurora_copy_id, R.drawable.msg_copy, org.telegram.ui.Aurora.AuroraText.t(org.telegram.ui.Aurora.AuroraText.T.PROFILE_COPY_ID) + ": " + auroraId);
 +        }
++        final String auroraDate = auroraDateLine();
++        if (auroraDate != null) {
++            otherItem.addSubItem(aurora_reg_date, R.drawable.msg_calendar2, auroraDate);
++        }
 +
          if (userId != 0 && !isBot && !myProfile) {
              otherItem.addSubItem(report, R.drawable.msg_report, LocaleController.getString(R.string.ReportBot)).setColorKeys(Theme.key_text_RedRegular, Theme.key_text_RedRegular);
          }
-@@ -14356,7 +14380,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+@@ -14356,7 +14403,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                              text = PhoneFormat.getInstance().format("+" + vcardPhone);
                              phoneNumber = vcardPhone;
                          } else if (user != null && !TextUtils.isEmpty(user.phone)) {
@@ -12321,7 +13528,7 @@ index 9c844fe93..e06325163 100644
                              phoneNumber = user.phone;
                          } else {
                              text = LocaleController.getString(R.string.PhoneHidden);
-@@ -14450,7 +14474,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+@@ -14450,7 +14497,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                          TLRPC.User user = UserConfig.getInstance(currentAccount).getCurrentUser();
                          String value;
                          if (user != null && user.phone != null && user.phone.length() != 0) {
@@ -12330,7 +13537,7 @@ index 9c844fe93..e06325163 100644
                          } else {
                              value = LocaleController.getString(R.string.NumberUnknown);
                          }
-@@ -15442,15 +15466,11 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+@@ -15442,15 +15489,11 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                      new SearchResult(500, getString(R.string.EditName), 0, () -> f.presentFragment(new ChangeNameActivity(resourcesProvider))),
                      new SearchResult(501, getString(R.string.ChangePhoneNumber), 0, () -> f.presentFragment(new ActionIntroActivity(ActionIntroActivity.ACTION_TYPE_CHANGE_PHONE_NUMBER))).withLink("tg://settings/edit/change-number"),
                      new SearchResult(502, getString(R.string.AddAnotherAccount), 0, () -> {
@@ -12349,7 +13556,7 @@ index 9c844fe93..e06325163 100644
                          }
                      }).withLink("tg://settings/edit/add-account"),
                      // TODO:
-@@ -16048,17 +16068,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+@@ -16048,17 +16091,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                              if (!isSearchResultAvailable(currentAccount, result.guid)) {
                                  continue;
                              }
@@ -12471,7 +13678,7 @@ index 81ccaa52a..b4ff40812 100644
  //                if (!TextUtils.isEmpty(title)) {
  //                    int index = TextUtils.indexOf(textToSet, "...");
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java
-index 3e0b6b5ba..fbfb04ed4 100644
+index 3e0b6b5ba..93eafe4d6 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoriesController.java
 @@ -1342,10 +1342,12 @@ public class StoriesController {
@@ -12482,7 +13689,7 @@ index 3e0b6b5ba..fbfb04ed4 100644
 -            req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
 -            req.max_id = storyItem.id;
 -            ConnectionsManager.getInstance(currentAccount).sendRequest(req, null);
-+            if (!org.telegram.ui.Aurora.AuroraConfig.noStoryViews()) {
++            if (!org.telegram.ui.Aurora.AuroraConfig.noStoryViews(currentAccount)) {
 +                TL_stories.TL_stories_readStories req = new TL_stories.TL_stories_readStories();
 +                req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
 +                req.max_id = storyItem.id;
@@ -12499,7 +13706,7 @@ index 3e0b6b5ba..fbfb04ed4 100644
 -            req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
 -            req.id.add(storyId);
 -            ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> {});
-+            if (!org.telegram.ui.Aurora.AuroraConfig.noStoryViews()) {
++            if (!org.telegram.ui.Aurora.AuroraConfig.noStoryViews(currentAccount)) {
 +                TL_stories.TL_stories_incrementStoryViews req = new TL_stories.TL_stories_incrementStoryViews();
 +                req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
 +                req.id.add(storyId);
