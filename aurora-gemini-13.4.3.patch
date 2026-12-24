@@ -1317,7 +1317,7 @@ index 000000000..484b6a672
 +windowBackgroundWhiteLinkText=-8224517
 +windowBackgroundWhiteValueText=-526740993
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
-index 6898ab903..11e222997 100644
+index 6898ab903..f2fad45b6 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
 @@ -215,6 +215,9 @@ public class ApplicationLoader extends Application {
@@ -1350,6 +1350,16 @@ index 6898ab903..11e222997 100644
              ContactsController.getInstance(a).checkAppAccount();
              DownloadController.getInstance(a);
          }
+@@ -523,6 +532,9 @@ public class ApplicationLoader extends Application {
+     }
+ 
+     public static boolean isConnectionSlow() {
++        if (org.telegram.ui.Aurora.AuroraNet.saving()) {
++            return true; // the weak internet mode: small upload pieces, longer timeouts
++        }
+         try {
+             ensureCurrentNetworkGet(false);
+             if (currentNetworkInfo != null && currentNetworkInfo.getType() == ConnectivityManager.TYPE_MOBILE) {
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/AutoDeleteMediaTask.java b/TMessagesProj/src/main/java/org/telegram/messenger/AutoDeleteMediaTask.java
 index f63e6a8db..8ffa7191a 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/AutoDeleteMediaTask.java
@@ -1378,6 +1388,118 @@ index c4a36329a..682e76025 100644
          }
          return betaApp;
      }
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/DownloadController.java b/TMessagesProj/src/main/java/org/telegram/messenger/DownloadController.java
+index 55de2fd4b..f871fe12a 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/DownloadController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/DownloadController.java
+@@ -608,7 +608,7 @@ public class DownloadController extends BaseController implements NotificationCe
+ 
+     public boolean canDownloadMedia(MessageObject messageObject) {
+         if (messageObject.type == MessageObject.TYPE_STORY) {
+-            if (!SharedConfig.isAutoplayVideo()) return false;
++            if (!SharedConfig.isAutoplayVideo() || org.telegram.ui.Aurora.AuroraNet.saving()) return false;
+             TLRPC.TL_messageMediaStory mediaStory = (TLRPC.TL_messageMediaStory) MessageObject.getMedia(messageObject);
+             TL_stories.StoryItem storyItem = mediaStory.storyItem;
+             if (storyItem == null || storyItem.media == null || storyItem.media.document == null || !storyItem.isPublic) {
+@@ -625,6 +625,9 @@ public class DownloadController extends BaseController implements NotificationCe
+     }
+ 
+     public boolean canDownloadMedia(int type, long size) {
++        if (org.telegram.ui.Aurora.AuroraNet.holdBack(type)) {
++            return false;
++        }
+         Preset preset;
+         int networkType = ApplicationLoader.getAutodownloadNetworkType();
+         if (networkType == StatsController.TYPE_WIFI) {
+@@ -651,7 +654,7 @@ public class DownloadController extends BaseController implements NotificationCe
+ 
+     public int canDownloadMediaType(MessageObject messageObject) {
+         if (messageObject.type == MessageObject.TYPE_STORY) {
+-            if (!SharedConfig.isAutoplayVideo()) return 0;
++            if (!SharedConfig.isAutoplayVideo() || org.telegram.ui.Aurora.AuroraNet.saving()) return 0;
+             TLRPC.TL_messageMediaStory mediaStory = (TLRPC.TL_messageMediaStory) MessageObject.getMedia(messageObject);
+             TL_stories.StoryItem storyItem = mediaStory.storyItem;
+             if (storyItem == null || storyItem.media == null || storyItem.media.document == null || !storyItem.isPublic) {
+@@ -669,7 +672,7 @@ public class DownloadController extends BaseController implements NotificationCe
+ 
+     public int canDownloadMediaType(MessageObject messageObject, long overrideSize) {
+         if (messageObject.type == MessageObject.TYPE_STORY) {
+-            if (!SharedConfig.isAutoplayVideo()) return 0;
++            if (!SharedConfig.isAutoplayVideo() || org.telegram.ui.Aurora.AuroraNet.saving()) return 0;
+             TLRPC.TL_messageMediaStory mediaStory = (TLRPC.TL_messageMediaStory) MessageObject.getMedia(messageObject);
+             TL_stories.StoryItem storyItem = mediaStory.storyItem;
+             if (storyItem == null || storyItem.media == null || storyItem.media.document == null || !storyItem.isPublic) {
+@@ -690,6 +693,9 @@ public class DownloadController extends BaseController implements NotificationCe
+         if (message.messageOwner.media instanceof TLRPC.TL_messageMediaStory) {
+             return canPreloadStories() ? 2 : 0;
+         }
++        if (org.telegram.ui.Aurora.AuroraNet.holdBack(message.messageOwner)) {
++            return 0;
++        }
+         TLRPC.Message msg = message.messageOwner;
+         int type;
+         boolean isVideo;
+@@ -780,6 +786,9 @@ public class DownloadController extends BaseController implements NotificationCe
+         if (message.messageOwner.media instanceof TLRPC.TL_messageMediaStory) {
+             return canPreloadStories() ? 2 : 0;
+         }
++        if (org.telegram.ui.Aurora.AuroraNet.holdBack(message.messageOwner)) {
++            return 0;
++        }
+         TLRPC.Message msg = message.messageOwner;
+         int type;
+         boolean isVideo;
+@@ -862,6 +871,9 @@ public class DownloadController extends BaseController implements NotificationCe
+         if (message == null || message.media instanceof TLRPC.TL_messageMediaStory) {
+             return canPreloadStories() ? 2 : 0;
+         }
++        if (org.telegram.ui.Aurora.AuroraNet.holdBack(message)) {
++            return 0;
++        }
+         int type;
+         boolean isVideo;
+         if ((isVideo = MessageObject.isVideoMessage(message)) || MessageObject.isGifMessage(message) || MessageObject.isRoundVideoMessage(message) || MessageObject.isGameMessage(message)) {
+@@ -957,6 +969,9 @@ public class DownloadController extends BaseController implements NotificationCe
+         } else {
+             return 0;
+         }
++        if (!MessageObject.isStickerDocument(media.document) && !MessageObject.isAnimatedStickerDocument(media.document, true) && org.telegram.ui.Aurora.AuroraNet.holdBack(type)) {
++            return 0;
++        }
+         int index;
+         TLRPC.Peer peer = message.peer_id;
+         if (peer != null) {
+@@ -1022,6 +1037,9 @@ public class DownloadController extends BaseController implements NotificationCe
+     }
+ 
+     protected boolean canDownloadNextTrack() {
++        if (org.telegram.ui.Aurora.AuroraNet.saving()) {
++            return false;
++        }
+         int networkType = ApplicationLoader.getAutodownloadNetworkType();
+         if (networkType == StatsController.TYPE_WIFI) {
+             return wifiPreset.enabled && getCurrentWiFiPreset().preloadMusic;
+@@ -1033,6 +1051,10 @@ public class DownloadController extends BaseController implements NotificationCe
+     }
+ 
+     public int getCurrentDownloadMask() {
++        return org.telegram.ui.Aurora.AuroraNet.downloadMask(getPresetDownloadMask());
++    }
++
++    private int getPresetDownloadMask() {
+         int networkType = ApplicationLoader.getAutodownloadNetworkType();
+         if (networkType == StatsController.TYPE_WIFI) {
+             if (!wifiPreset.enabled) {
+@@ -1749,6 +1771,9 @@ public class DownloadController extends BaseController implements NotificationCe
+     }
+ 
+     public boolean canPreloadStories() {
++        if (org.telegram.ui.Aurora.AuroraNet.saving()) {
++            return false;
++        }
+         Preset preset;
+         int networkType = ApplicationLoader.getAutodownloadNetworkType();
+         if (networkType == StatsController.TYPE_WIFI) {
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java b/TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java
 index 2006a96c0..1b118e3a0 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java
@@ -1477,8 +1599,37 @@ index e7805d341..9ab2773c7 100644
              DownloadController.getInstance(a).cleanup();
          }
          videoConvertQueue.clear();
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java
+index 2750d4cdc..e2e5a101e 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java
+@@ -826,7 +826,7 @@ public class MediaDataController extends BaseController {
+     }
+ 
+     public void preloadDefaultReactions() {
+-        if (reactionsList == null || reactionsCacheGenerated || !LiteMode.isEnabled(LiteMode.FLAG_ANIMATED_EMOJI_REACTIONS)) {
++        if (reactionsList == null || reactionsCacheGenerated || !LiteMode.isEnabled(LiteMode.FLAG_ANIMATED_EMOJI_REACTIONS) || org.telegram.ui.Aurora.AuroraNet.saving()) {
+             return;
+         }
+         if (currentAccount != UserConfig.selectedAccount) {
+@@ -848,11 +848,14 @@ public class MediaDataController extends BaseController {
+     }
+ 
+     public void preloadImage(ImageLocation location, int priority) {
++        if (org.telegram.ui.Aurora.AuroraNet.saving()) {
++            return; // weak internet: the file loads when it is shown
++        }
+         getFileLoader().loadFile(location, null, null, priority, FileLoader.PRELOAD_CACHE_TYPE);
+     }
+ 
+     public void preloadImage(ImageReceiver imageReceiver, ImageLocation location, String filter) {
+-        if (!LiteMode.isEnabled(LiteMode.FLAG_ANIMATED_EMOJI_REACTIONS)) {
++        if (!LiteMode.isEnabled(LiteMode.FLAG_ANIMATED_EMOJI_REACTIONS) || org.telegram.ui.Aurora.AuroraNet.saving()) {
+             return;
+         }
+         imageReceiver.setUniqKeyPrefix("preload");
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java
-index 7c464236f..4d8726268 100644
+index 7c464236f..4352e90f1 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java
 @@ -6205,6 +6205,9 @@ public class MessageObject {
@@ -1496,7 +1647,7 @@ index 7c464236f..4d8726268 100644
              captionTranslated = false;
          }
 +        final String auroraNote = org.telegram.ui.Aurora.AuroraFilter.captionNoteFor(currentAccount, messageOwner);
-+        if (auroraNote != null) { // [aurora] in an album only the caption is hidden
++        if (auroraNote != null) { // [aurora] the caption of a message hidden by a filter
 +            text = auroraNote;
 +            entities = org.telegram.ui.Aurora.AuroraFilter.italic(auroraNote);
 +        }
@@ -1780,7 +1931,7 @@ index d63cdf50c..39fe3eab3 100644
                                      MessagesController.getInstance(accountFinal).performLogout(0);
                                  }
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
-index d667d9c4b..892449baa 100644
+index d667d9c4b..f7bbab1c7 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
 @@ -2247,6 +2247,15 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
@@ -1815,6 +1966,19 @@ index d667d9c4b..892449baa 100644
          final SendMessageChatArguments sendMessageChatArguments = sendMessageParams.sendMessageChatArguments != null ?
                  sendMessageParams.sendMessageChatArguments : SendMessageChatArguments.EMPTY;
          String message = sendMessageParams.message;
+@@ -9413,10 +9424,11 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+         if (size != null) {
+             sizes.add(size);
+         }
++        final int side = org.telegram.ui.Aurora.AuroraNet.photoSide(highQuality, AndroidUtilities.getPhotoSize(highQuality)); // smaller on a weak connection
+         if (highQuality) {
+             size = ImageLoader.scaleAndSaveImage(null, bitmap, Bitmap.CompressFormat.JPEG, true, AndroidUtilities.getPhotoSize(highQuality), AndroidUtilities.getPhotoSize(highQuality), 99, false, 101, 101, false);
+         } else {
+-            size = ImageLoader.scaleAndSaveImage(bitmap, AndroidUtilities.getPhotoSize(highQuality), AndroidUtilities.getPhotoSize(highQuality), true, 80, false, 101, 101);
++            size = ImageLoader.scaleAndSaveImage(bitmap, side, side, true, org.telegram.ui.Aurora.AuroraNet.photoQuality(highQuality, 80), false, 101, 101);
+         }
+         if (size != null) {
+             sizes.add(size);
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/StopLiveLocationReceiver.java b/TMessagesProj/src/main/java/org/telegram/messenger/StopLiveLocationReceiver.java
 index 1901d86b4..a1a4f4ac7 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/StopLiveLocationReceiver.java
@@ -1830,7 +1994,7 @@ index 1901d86b4..a1a4f4ac7 100644
          }
      }
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/TranslateController.java b/TMessagesProj/src/main/java/org/telegram/messenger/TranslateController.java
-index 6e43132bf..3008bc842 100644
+index 6e43132bf..6f0d103a1 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/TranslateController.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/TranslateController.java
 @@ -91,7 +91,7 @@ public class TranslateController extends BaseController {
@@ -1850,7 +2014,17 @@ index 6e43132bf..3008bc842 100644
              chat != null && chat.autotranslation
          );
      }
-@@ -1199,6 +1200,49 @@ public class TranslateController extends BaseController {
+@@ -695,6 +696,9 @@ public class TranslateController extends BaseController {
+         if (!isTranslatable(messageObject)) {
+             return;
+         }
++        if (org.telegram.ui.Aurora.AuroraTranslate.withheld(messageObject)) {
++            return; // [aurora] Gemini is not given what Telegram does not let out of the app
++        }
+ 
+         if (!isTranslatingDialog(dialogId)) {
+             checkLanguage(messageObject);
+@@ -1199,6 +1203,49 @@ public class TranslateController extends BaseController {
                      }
                  }
  
@@ -2452,10 +2626,10 @@ index 000000000..d0a25b932
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraCategory.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraCategory.java
 new file mode 100644
-index 000000000..3fd7fc8b9
+index 000000000..9afcefa68
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraCategory.java
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,121 @@
 +package org.telegram.ui.Aurora;
 +
 +import org.telegram.ui.Aurora.AuroraText.T;
@@ -2473,9 +2647,10 @@ index 000000000..3fd7fc8b9
 +    public static final int DELETED = 2;
 +    public static final int LOOK = 3;
 +    public static final int CHAT = 4;
-+    public static final int FILTERS = 5;
-+    public static final int ACCOUNTS = 6;
-+    public static final int AI = 7;
++    public static final int NETWORK = 5;
++    public static final int FILTERS = 6;
++    public static final int ACCOUNTS = 7;
++    public static final int AI = 8;
 +
 +    /** The topics are 1..LAST; the order is the order on the main screen. */
 +    public static final int LAST = AI;
@@ -2504,6 +2679,8 @@ index 000000000..3fd7fc8b9
 +                return T.CAT_LOOK;
 +            case CHAT:
 +                return T.CAT_CHAT;
++            case NETWORK:
++                return T.CAT_NET;
 +            case FILTERS:
 +                return T.CAT_FILTERS;
 +            case ACCOUNTS:
@@ -2529,6 +2706,8 @@ index 000000000..3fd7fc8b9
 +                return new Flag[]{AuroraConfig::hideKeyboardOnScroll, AuroraConfig::jumpToStart, AuroraConfig::fancyText, AuroraConfig::fastDownloads,
 +                        AuroraConfig::confirmCalls, AuroraConfig::confirmStickers, AuroraConfig::messageDetails, AuroraConfig::hideAds,
 +                        AuroraConfig::hideShareButton};
++            case NETWORK:
++                return new Flag[]{AuroraConfig::netAuto, AuroraConfig::netAlways};
 +            case FILTERS:
 +                return new Flag[]{AuroraConfig::filters, AuroraConfig::filtersInChats, AuroraConfig::filterCase, AuroraConfig::filterZalgo};
 +            case ACCOUNTS:
@@ -2574,10 +2753,10 @@ index 000000000..3fd7fc8b9
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
 new file mode 100644
-index 000000000..811ff709b
+index 000000000..597c964e7
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraConfig.java
-@@ -0,0 +1,597 @@
+@@ -0,0 +1,609 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.content.Context;
@@ -2632,6 +2811,8 @@ index 000000000..811ff709b
 +    public static final String FILTER_CASE = "filter_case";
 +    public static final String FILTER_ZALGO = "filter_zalgo";
 +    public static final String HIDE_SHARE = "hide_share";
++    public static final String NET_AUTO = "net_save_auto";
++    public static final String NET_ALWAYS = "net_save_always";
 +
 +    private static final String FILTER_LIST = "filter_list";
 +    private static final String MARK_DELETED = "mark_deleted";
@@ -2800,6 +2981,16 @@ index 000000000..811ff709b
 +    /** No "forward" arrow next to posts in channels and chats. */
 +    public static boolean hideShareButton() {
 +        return get(HIDE_SHARE);
++    }
++
++    /** The weak internet mode turns on by itself when the phone is on 2G. */
++    public static boolean netAuto() {
++        return get(NET_AUTO);
++    }
++
++    /** The weak internet mode works whatever the network is. */
++    public static boolean netAlways() {
++        return get(NET_ALWAYS);
 +    }
 +
 +    private static String text(String key) {
@@ -4364,10 +4555,10 @@ index 000000000..7c97d60ef
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraEdits.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraEdits.java
 new file mode 100644
-index 000000000..8a7e724c7
+index 000000000..3c2bfbc4b
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraEdits.java
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,267 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.content.Context;
@@ -4413,11 +4604,6 @@ index 000000000..8a7e724c7
 +
 +    private static volatile AuroraEditStore store;
 +
-+    /** How many edits each way of keeping the old text has seen since the app started (shown when a message has no history). */
-+    private static volatile int seenUpdates;
-+    private static volatile int seenDatabase;
-+    private static volatile int seenScreen;
-+
 +    private AuroraEdits() {
 +    }
 +
@@ -4460,7 +4646,6 @@ index 000000000..8a7e724c7
 +                messages.add(message);
 +            }
 +            if (!messages.isEmpty()) {
-+                seenUpdates += messages.size();
 +                storage.getStorageQueue().postRunnable(() -> readOldTexts(storage, account, dialogId, messages));
 +            }
 +        } catch (Throwable ignore) {
@@ -4494,7 +4679,6 @@ index 000000000..8a7e724c7
 +                        final TLRPC.Message old = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
 +                        data.reuse();
 +                        if (old != null) {
-+                            seenDatabase++;
 +                            record(account, dialogId, message, old);
 +                        }
 +                    }
@@ -4545,7 +4729,6 @@ index 000000000..8a7e724c7
 +            if (sentByBot(MessagesController.getInstance(now.currentAccount), dialogId, after)) {
 +                return;
 +            }
-+            seenScreen++;
 +            final int since = before.edit_date > 0 ? before.edit_date : before.date;
 +            store().add(key(now.currentAccount, dialogId, after.id), since * 1000L, text.length() > MAX_TEXT ? text.substring(0, MAX_TEXT) : text);
 +        } catch (Throwable ignore) {
@@ -4625,8 +4808,7 @@ index 000000000..8a7e724c7
 +        final List<AuroraEditStore.Version> versions = store().versions(key(message.currentAccount, message.getDialogId(), message.getId()));
 +        final StringBuilder sb = new StringBuilder();
 +        if (versions.isEmpty()) {
-+            sb.append(AuroraText.t(T.EDIT_NONE)).append("\n[upd ").append(seenUpdates).append(", db ").append(seenDatabase).append(", ui ").append(seenScreen)
-+                    .append("]\n\n");
++            sb.append(AuroraText.t(T.EDIT_NONE)).append("\n\n");
 +        }
 +        for (int i = 0; i < versions.size(); i++) {
 +            final AuroraEditStore.Version version = versions.get(i);
@@ -5215,13 +5397,14 @@ index 000000000..540c73bf6
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFilter.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFilter.java
 new file mode 100644
-index 000000000..2e9b34f2e
+index 000000000..dea0a3e7e
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraFilter.java
-@@ -0,0 +1,392 @@
+@@ -0,0 +1,408 @@
 +package org.telegram.ui.Aurora;
 +
 +import org.telegram.messenger.MessageObject;
++import org.telegram.messenger.MessagesController;
 +import org.telegram.messenger.UserConfig;
 +import org.telegram.tgnet.TLRPC;
 +
@@ -5233,7 +5416,8 @@ index 000000000..2e9b34f2e
 + * The message filters. A message whose text (or a link hidden behind its words) matches one of the person's filters is
 + * shown as the note "Hidden by a filter"; its menu can show the original. A filter is a word or phrase, or a regular
 + * expression written between slashes. Without "also in chats and groups" only channel posts are looked at. The person's
-+ * own messages are never hidden. In an album only the caption is replaced, so that the pictures stay laid out.
++ * own messages are never hidden, and neither are ads or what the app itself withholds. In an album only the caption is
++ * replaced, so that the pictures stay laid out.
 + *
 + * The message itself is not changed: only what the app shows for it.
 + */
@@ -5247,6 +5431,8 @@ index 000000000..2e9b34f2e
 +    private static final int MAX_WIDE_REPEATS = 2;
 +    /** A run of this many marks over one letter is "Zalgo" text; real languages use far fewer. */
 +    private static final int ZALGO_RUN = 6;
++    /** Ads are numbered from here downwards by MessagesController; messages waiting to be sent start near -210000. */
++    private static final int FIRST_AD_ID = -10000000;
 +
 +    private static final class Compiled {
 +        final String raw;
@@ -5556,28 +5742,40 @@ index 000000000..2e9b34f2e
 +        return message.out || MessageObject.getDialogId(message) == UserConfig.getInstance(account).getClientUserId();
 +    }
 +
++    /** What the app itself shows a notice instead of (a restriction of the platform) is left to the app. */
++    private static boolean withheld(int account, TLRPC.Message message) {
++        if (message.restriction_reason == null || message.restriction_reason.isEmpty()) {
++            return false;
++        }
++        final String reason = MessagesController.getInstance(account).getRestrictionReason(message.restriction_reason);
++        return reason != null && !reason.isEmpty();
++    }
++
 +    private static boolean hidden(int account, TLRPC.Message message) {
 +        try {
-+            if (message == null || !AuroraConfig.filters() || own(account, message)) {
++            if (message == null || !AuroraConfig.filters() || message.id <= FIRST_AD_ID || own(account, message)) {
 +                return false;
 +            }
 +            if (!message.post && !AuroraConfig.filtersInChats()) {
 +                return false;
 +            }
-+            return matches(haystack(message));
++            return matches(haystack(message)) && !withheld(account, message);
 +        } catch (Throwable ignore) { // a filter never breaks the chat
 +            return false;
 +        }
 +    }
 +
-+    /** The note that takes the place of a hidden message, or null. Albums are handled by {@link #captionNoteFor}. */
++    /**
++     * The note that takes the place of the text of a hidden message, or null. A message of an album keeps its place in
++     * the album; only its caption is replaced, see {@link #captionNoteFor}.
++     */
 +    public static String noteFor(int account, TLRPC.Message message) {
 +        return message != null && message.grouped_id == 0 && hidden(account, message) ? AuroraText.t(AuroraText.T.FILTER_NOTE) : null;
 +    }
 +
-+    /** The note that takes the place of the caption of a hidden message in an album, or null. */
++    /** The note that takes the place of the caption of a hidden message, or null. The chat list shows it too. */
 +    public static String captionNoteFor(int account, TLRPC.Message message) {
-+        return message != null && message.grouped_id != 0 && hidden(account, message) ? AuroraText.t(AuroraText.T.FILTER_NOTE) : null;
++        return hidden(account, message) ? AuroraText.t(AuroraText.T.FILTER_NOTE) : null;
 +    }
 +
 +    /** The italics of the note, as Telegram shows its own "can't be displayed" text. */
@@ -5654,10 +5852,10 @@ index 000000000..1e3dba5e9
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGemini.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGemini.java
 new file mode 100644
-index 000000000..034d8f216
+index 000000000..3626eb745
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraGemini.java
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,223 @@
 +package org.telegram.ui.Aurora;
 +
 +import android.app.Activity;
@@ -5685,7 +5883,8 @@ index 000000000..034d8f216
 + * <p>
 + * Nothing is sent to Google before the person has pressed one of these buttons, has added a Gemini key and has accepted
 + * the consent dialog (the same two questions as the switch in Settings -> Aurora, asked here on the spot).
-+ * Secret chats and chats with restricted copying are never sent to Gemini, like the "Check chat" button.
++ * Secret chats, chats and messages with restricted copying and the chats of Telegram itself are never sent to Gemini,
++ * like by the "Check chat" button.
 + */
 +public final class AuroraGemini {
 +
@@ -5717,6 +5916,10 @@ index 000000000..034d8f216
 +        final MessagesController controller = fragment.getMessagesController();
 +        if (secret) {
 +            BulletinFactory.of(fragment).createErrorBulletin(AuroraText.t(T.TRANSLATE_SECRET)).show();
++            return;
++        }
++        if (AuroraTranslate.serviceChat(dialogId)) {
++            BulletinFactory.of(fragment).createErrorBulletin(AuroraText.t(T.GEMINI_SERVICE_CHAT)).show();
 +            return;
 +        }
 +        if (controller.isPeerNoForwards(dialogId)) {
@@ -5805,7 +6008,8 @@ index 000000000..034d8f216
 +    public static boolean canTranslate(MessageObject message, boolean restricted, boolean secret) {
 +        try {
 +            return AuroraConfig.geminiButton() && !restricted && !secret && message != null && message.messageOwner != null
-+                    && message.getId() != 0 && !message.isSponsored() && !TextUtils.isEmpty(message.messageOwner.message);
++                    && message.getId() != 0 && !message.isSponsored() && !TextUtils.isEmpty(message.messageOwner.message)
++                    && !AuroraTranslate.serviceChat(message.getDialogId());
 +        } catch (Throwable ignore) {
 +            return false;
 +        }
@@ -6123,10 +6327,10 @@ index 000000000..055df1424
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLangRu.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLangRu.java
 new file mode 100644
-index 000000000..d0f91c685
+index 000000000..481537fbe
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraLangRu.java
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,320 @@
 +package org.telegram.ui.Aurora;
 +
 +/**
@@ -6204,6 +6408,7 @@ index 000000000..d0f91c685
 +            "TRANSLATE_WORKING", "Перевожу…",
 +            "TRANSLATE_EMPTY", "В сообщении нет текста для перевода",
 +            "TRANSLATE_SECRET", "Секретные чаты никогда не отправляются в Gemini.",
++            "GEMINI_SERVICE_CHAT", "Чаты самого Telegram (туда приходят коды входа) не отправляются в Gemini.",
 +            "TRANSLATE_PROTECTED", "В этом чате запрещено копирование, поэтому перевод через Gemini недоступен.",
 +            "TRANSLATE_UNAVAILABLE", "Перевод чатов сейчас недоступен.",
 +            "GEMINI_BUTTON", "Быстрые кнопки Gemini в чатах",
@@ -6353,6 +6558,13 @@ index 000000000..d0f91c685
 +            "ACCOUNT_N", "Аккаунт",
 +            "GHOST_ACCOUNTS_INFO", "Выключите аккаунт, чтобы режим призрака (и отправка без звука и отложенная) на нём не действовал; остальные аккаунты остаются под призраком.",
 +            "HIDE_SHARE", "Убрать стрелку «переслать» у постов",
++            "CAT_NET", "Слабый интернет (2G)",
++            "HEADER_NET", "Экономия трафика",
++            "NET_AUTO", "Включать самому на 2G",
++            "NET_ALWAYS", "Экономить всегда (плохая связь)",
++            "NET_INFO", "Тексты, голосовые и стикеры приходят как обычно. Фото, видео, кружочки, файлы и истории не загружаются сами: нажмите, чтобы загрузить. Фото отправляются меньшего размера (отмеченные HD — как есть), а Telegram отправляет их мелкими частями и дольше ждёт ответа.",
++            "NET_WORKING", "Сейчас режим работает.",
++            "NET_WAITING", "Сейчас сеть не 2G, поэтому режим ждёт.",
 +            "ICON_AURORA", "Aurora",
 +            "ICON_VIOLET", "Фиолет",
 +            "ICON_MINT", "Мята",
@@ -6690,10 +6902,10 @@ index 000000000..883124002
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarks.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarks.java
 new file mode 100644
-index 000000000..b634546af
+index 000000000..b45a62534
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraMarks.java
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,53 @@
 +package org.telegram.ui.Aurora;
 +
 +import org.telegram.ui.Aurora.AuroraText.T;
@@ -6734,6 +6946,11 @@ index 000000000..b634546af
 +    public static String deleted() {
 +        final String own = clean(AuroraConfig.markDeleted());
 +        return own.isEmpty() ? AuroraText.t(T.DELETED_WORD) : own;
++    }
++
++    /** Whether the person chose a word of their own for "edited". */
++    public static boolean hasEdited() {
++        return !clean(AuroraConfig.markEdited()).isEmpty();
 +    }
 +
 +    /** The word for "edited" next to the time; the app's own word when the person has not chosen one. */
@@ -6933,6 +7150,151 @@ index 000000000..f1d789b27
 +        }
 +        final TLRPC.Chat chat = controller.getChat(-dialogId);
 +        return chat == null ? null : chat.title;
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraNet.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraNet.java
+new file mode 100644
+index 000000000..1e3c0ad90
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraNet.java
+@@ -0,0 +1,139 @@
++package org.telegram.ui.Aurora;
++
++import android.content.Context;
++import android.net.ConnectivityManager;
++import android.net.Network;
++import android.net.NetworkCapabilities;
++import android.net.NetworkInfo;
++import android.os.SystemClock;
++import android.telephony.TelephonyManager;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.ApplicationLoader;
++import org.telegram.messenger.DownloadController;
++import org.telegram.messenger.FileLoader;
++import org.telegram.messenger.FileLog;
++import org.telegram.messenger.MessageObject;
++import org.telegram.messenger.UserConfig;
++import org.telegram.tgnet.ConnectionsManager;
++import org.telegram.tgnet.TLRPC;
++
++/**
++ * The mode for a weak connection (2G, EDGE, a blackout): texts, voice messages and stickers come as always, everything
++ * heavy (photos, videos, files, stories, animations loaded in advance) waits for a tap, photos are sent smaller, and
++ * Telegram itself is told that the connection is slow, so that it uploads in small pieces and waits longer.
++ */
++public final class AuroraNet {
++
++    /** A downstream estimate of the system at or below this (kbit/s) counts as 2G: GPRS is 24, EDGE 70, weak UMTS 115. */
++    static final int SLOW_KBPS = 150;
++    /** How long an answer about the network is believed before the system is asked again. */
++    static final long FRESH_MS = 5000;
++    /** The longest side and the JPEG quality of a photo sent while the mode works (the usual ones are 1280 and 80). */
++    static final int PHOTO_SIDE = 1024;
++    static final int PHOTO_QUALITY = 70;
++
++    private static volatile long checkedAt;
++    private static volatile boolean onSlowNetwork;
++
++    private AuroraNet() {
++    }
++
++    /** Whether the mode is working right now. */
++    public static boolean saving() {
++        return AuroraConfig.netAlways() || AuroraConfig.netAuto() && slowNetwork();
++    }
++
++    /** Whether the phone is on 2G or as slow, asked at most once in a few seconds. */
++    static boolean slowNetwork() {
++        final long now = SystemClock.elapsedRealtime();
++        final long last = checkedAt;
++        if (last != 0 && now - last < FRESH_MS) {
++            return onSlowNetwork;
++        }
++        final boolean value = detect();
++        final boolean changed = last != 0 && value != onSlowNetwork;
++        onSlowNetwork = value;
++        checkedAt = Math.max(1, now);
++        if (changed) {
++            apply(); // the phone moved between 2G and a faster network without a connection event
++        }
++        return value;
++    }
++
++    /** Forgets the last answer about the network, so that the next question looks again. */
++    static void forget() {
++        checkedAt = 0;
++    }
++
++    private static boolean detect() {
++        try {
++            final ConnectivityManager manager = (ConnectivityManager) ApplicationLoader.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE);
++            final NetworkInfo info = manager.getActiveNetworkInfo();
++            if (info != null && info.getType() == ConnectivityManager.TYPE_MOBILE) {
++                switch (info.getSubtype()) {
++                    case TelephonyManager.NETWORK_TYPE_GPRS:
++                    case TelephonyManager.NETWORK_TYPE_EDGE:
++                    case TelephonyManager.NETWORK_TYPE_CDMA:
++                    case TelephonyManager.NETWORK_TYPE_1xRTT:
++                    case TelephonyManager.NETWORK_TYPE_IDEN:
++                        return true;
++                }
++            }
++            // the type of a mobile network is not told to every app: the speed the system expects from it is
++            final Network network = manager.getActiveNetwork();
++            final NetworkCapabilities capabilities = network == null ? null : manager.getNetworkCapabilities(network);
++            if (capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
++                    && !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
++                final int kbps = capabilities.getLinkDownstreamBandwidthKbps();
++                return kbps > 0 && kbps <= SLOW_KBPS;
++            }
++        } catch (Throwable e) {
++            FileLog.e(e);
++        }
++        return false;
++    }
++
++    /** Telegram hears about a change: queued downloads stop or go on, uploads and timeouts adapt. */
++    public static void apply() {
++        AndroidUtilities.runOnUIThread(() -> {
++            final boolean slow = ApplicationLoader.isConnectionSlow();
++            for (int account = 0; account < UserConfig.MAX_ACCOUNT_COUNT; account++) {
++                if (!UserConfig.isSlotAwake(account)) {
++                    continue;
++                }
++                ConnectionsManager.getInstance(account).checkConnection();
++                FileLoader.getInstance(account).onNetworkChanged(slow);
++                if (UserConfig.getInstance(account).isClientActivated()) {
++                    DownloadController.getInstance(account).checkAutodownloadSettings();
++                }
++            }
++        });
++    }
++
++    /** Whether the media of this message waits for a tap: everything but voice messages and stickers. */
++    public static boolean holdBack(TLRPC.Message message) {
++        return message != null && !MessageObject.isVoiceMessage(message) && !MessageObject.isStickerMessage(message)
++                && !MessageObject.isAnimatedStickerMessage(message) && saving();
++    }
++
++    /** The same for a file known only by its kind (thumbnails of the chat list, profile videos, instant view). */
++    public static boolean holdBack(int downloadType) {
++        return downloadType != DownloadController.AUTODOWNLOAD_TYPE_AUDIO && saving();
++    }
++
++    /** The kinds of files that may still be downloaded on their own: while the mode works, only voice messages. */
++    public static int downloadMask(int mask) {
++        return saving() ? mask & DownloadController.AUTODOWNLOAD_TYPE_AUDIO : mask;
++    }
++
++    /** The longest side of a photo to be sent; a photo sent in high quality keeps its size. */
++    public static int photoSide(boolean highQuality, int usual) {
++        return !highQuality && saving() ? Math.min(usual, PHOTO_SIDE) : usual;
++    }
++
++    /** The JPEG quality of a photo to be sent. */
++    public static int photoQuality(boolean highQuality, int usual) {
++        return !highQuality && saving() ? Math.min(usual, PHOTO_QUALITY) : usual;
 +    }
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraPrivacy.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraPrivacy.java
@@ -7396,10 +7758,10 @@ index 000000000..a1462893e
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
 new file mode 100644
-index 000000000..0215b6e5c
+index 000000000..312b68301
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraSettingsActivity.java
-@@ -0,0 +1,1012 @@
+@@ -0,0 +1,1053 @@
 +package org.telegram.ui.Aurora;
 +
 +import static org.telegram.messenger.AndroidUtilities.dp;
@@ -7500,6 +7862,9 @@ index 000000000..0215b6e5c
 +    private static final int ID_MARK_DELETED = 50;
 +    private static final int ID_MARK_EDITED = 51;
 +    private static final int ID_HIDE_SHARE = 52;
++    private static final int ID_CAT_NET = 53;
++    private static final int ID_NET_AUTO = 54;
++    private static final int ID_NET_ALWAYS = 55;
 +    /** The rows of the filter list are numbered from here, in the order of the list. */
 +    private static final int ID_FILTER_ROW = 1000;
 +    /** The account switches of the ghost mode are numbered from here, by account. */
@@ -7571,6 +7936,9 @@ index 000000000..0215b6e5c
 +            case AuroraCategory.CHAT:
 +                fillChat(items);
 +                break;
++            case AuroraCategory.NETWORK:
++                fillNetwork(items);
++                break;
 +            case AuroraCategory.FILTERS:
 +                fillFilters(items);
 +                break;
@@ -7600,6 +7968,7 @@ index 000000000..0215b6e5c
 +        items.add(topic(ID_CAT_DELETED, R.drawable.msg_delete, AuroraCategory.DELETED));
 +        items.add(topic(ID_CAT_LOOK, R.drawable.msg_palette, AuroraCategory.LOOK));
 +        items.add(topic(ID_CAT_CHAT, R.drawable.msg_viewchats, AuroraCategory.CHAT));
++        items.add(topic(ID_CAT_NET, R.drawable.msg_speed, AuroraCategory.NETWORK));
 +        items.add(topic(ID_CAT_FILTERS, R.drawable.msg_block, AuroraCategory.FILTERS));
 +        items.add(topic(ID_CAT_ACCOUNTS, R.drawable.msg_contacts, AuroraCategory.ACCOUNTS));
 +        items.add(topic(ID_CAT_AI, R.drawable.msg_ai, AuroraCategory.AI));
@@ -7740,6 +8109,19 @@ index 000000000..0215b6e5c
 +        items.add(UItem.asShadow(AuroraText.t(T.ADS_INFO)));
 +    }
 +
++    private void fillNetwork(ArrayList<UItem> items) {
++        items.add(UItem.asHeader(AuroraText.t(T.HEADER_NET)));
++        items.add(UItem.asCheck(ID_NET_AUTO, AuroraText.t(T.NET_AUTO)).setChecked(AuroraConfig.netAuto()));
++        items.add(UItem.asCheck(ID_NET_ALWAYS, AuroraText.t(T.NET_ALWAYS)).setChecked(AuroraConfig.netAlways()));
++        String info = AuroraText.t(T.NET_INFO);
++        if (AuroraNet.saving()) {
++            info += "\n\n" + AuroraText.t(T.NET_WORKING);
++        } else if (AuroraConfig.netAuto()) {
++            info += "\n\n" + AuroraText.t(T.NET_WAITING);
++        }
++        items.add(UItem.asShadow(info));
++    }
++
 +    private void fillFilters(ArrayList<UItem> items) {
 +        items.add(UItem.asHeader(AuroraText.t(T.HEADER_FILTERS)));
 +        items.add(UItem.asCheck(ID_FILTERS, AuroraText.t(T.FILTERS_ON)).setChecked(AuroraConfig.filters()));
@@ -7803,6 +8185,15 @@ index 000000000..0215b6e5c
 +                break;
 +            case ID_CAT_FILTERS:
 +                presentFragment(new AuroraSettingsActivity(AuroraCategory.FILTERS));
++                break;
++            case ID_CAT_NET:
++                presentFragment(new AuroraSettingsActivity(AuroraCategory.NETWORK));
++                break;
++            case ID_NET_AUTO:
++                toggleNetwork(AuroraConfig.NET_AUTO);
++                break;
++            case ID_NET_ALWAYS:
++                toggleNetwork(AuroraConfig.NET_ALWAYS);
 +                break;
 +            case ID_FILTERS:
 +                flip(AuroraConfig.FILTERS);
@@ -8046,6 +8437,10 @@ index 000000000..0215b6e5c
 +                return AuroraConfig.filterZalgo();
 +            case AuroraConfig.HIDE_SHARE:
 +                return AuroraConfig.hideShareButton();
++            case AuroraConfig.NET_AUTO:
++                return AuroraConfig.netAuto();
++            case AuroraConfig.NET_ALWAYS:
++                return AuroraConfig.netAlways();
 +            default:
 +                return false;
 +        }
@@ -8349,6 +8744,14 @@ index 000000000..0215b6e5c
 +        listView.adapter.update(true);
 +    }
 +
++    /** A switch of the weak internet mode: Telegram hears about it at once (queued downloads stop or go on). */
++    private void toggleNetwork(String key) {
++        AuroraConfig.set(key, !isOn(key));
++        AuroraNet.forget();
++        AuroraNet.apply();
++        listView.adapter.update(true);
++    }
++
 +    private void toggleGhostAll() {
 +        final boolean turnOn = !AuroraConfig.ghostAll();
 +        confirmRiskThen(turnOn, () -> {
@@ -8414,10 +8817,10 @@ index 000000000..0215b6e5c
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
 new file mode 100644
-index 000000000..cc90db489
+index 000000000..c2772e7cd
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraText.java
-@@ -0,0 +1,433 @@
+@@ -0,0 +1,448 @@
 +package org.telegram.ui.Aurora;
 +
 +import java.util.Locale;
@@ -8537,6 +8940,8 @@ index 000000000..cc90db489
 +        TRANSLATE_WORKING("Перекладаю…", "Translating…"),
 +        TRANSLATE_EMPTY("У повідомленні немає тексту для перекладу", "There is no text to translate in this message"),
 +        TRANSLATE_SECRET("Секретні чати не надсилаються до Gemini.", "Secret chats are never sent to Gemini."),
++        GEMINI_SERVICE_CHAT("Чати самого Telegram (туди приходять коди входу) не надсилаються до Gemini.",
++                "Telegram's own chats (login codes arrive there) are never sent to Gemini."),
 +        TRANSLATE_PROTECTED("У цьому чаті заборонено копіювати вміст, тому переклад через Gemini недоступний.",
 +                "Copying is restricted in this chat, so translation with Gemini is unavailable."),
 +        TRANSLATE_UNAVAILABLE("Переклад чатів зараз недоступний.", "Chat translation is not available right now."),
@@ -8792,6 +9197,19 @@ index 000000000..cc90db489
 +
 +        HIDE_SHARE("Прибрати стрілку «переслати» біля постів", "Hide the share arrow next to posts"),
 +
++        CAT_NET("Слабкий інтернет (2G)", "Weak internet (2G)"),
++        HEADER_NET("Економія трафіку", "Data saving"),
++        NET_AUTO("Вмикати самому на 2G", "Turn on by itself on 2G"),
++        NET_ALWAYS("Економити завжди (поганий зв’язок)", "Always save data (poor connection)"),
++        NET_INFO("Тексти, голосові та стікери приходять як завжди. Фото, відео, кружечки, файли й історії не завантажуються самі: "
++                + "торкніться, щоб завантажити. Фото надсилаються меншими (позначені HD — як є), а Telegram шле їх дрібними частинами "
++                + "й довше чекає відповіді.",
++                "Texts, voice messages and stickers arrive as usual. Photos, videos, video messages, files and stories are not downloaded "
++                + "by themselves: tap to download. Photos are sent smaller (HD ones stay as they are), and Telegram sends them in small "
++                + "pieces and waits longer for answers."),
++        NET_WORKING("Зараз режим працює.", "The mode is working now."),
++        NET_WAITING("Зараз мережа не 2G, тож режим чекає.", "The network is not 2G now, so the mode is waiting."),
++
 +        ICON_AURORA("Аврора", "Aurora"),
 +        ICON_VIOLET("Фіолет", "Violet"),
 +        ICON_MINT("М’ята", "Mint"),
@@ -8853,14 +9271,18 @@ index 000000000..cc90db489
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraTranslate.java b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraTranslate.java
 new file mode 100644
-index 000000000..6322aeab3
+index 000000000..394ce4e9c
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Aurora/AuroraTranslate.java
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,132 @@
 +package org.telegram.ui.Aurora;
 +
 +import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.MessageObject;
++import org.telegram.messenger.MessagesController;
 +import org.telegram.messenger.UserConfig;
++import org.telegram.messenger.UserObject;
++import org.telegram.tgnet.TLRPC;
 +import org.telegram.ui.Aurora.AuroraText.T;
 +import org.telegram.ui.Gemini.GeminiClient;
 +import org.telegram.ui.Gemini.GeminiConfig;
@@ -8916,6 +9338,37 @@ index 000000000..6322aeab3
 +            return enabled() && !UserConfig.getInstance(account).isPremium();
 +        } catch (Throwable ignore) {
 +            return false;
++        }
++    }
++
++    /** The chats of Telegram itself (verification codes, login codes): what arrives there is not for anyone else. */
++    public static boolean serviceChat(long dialogId) {
++        return dialogId == UserObject.VERIFY || UserObject.isService(dialogId);
++    }
++
++    /** A message Gemini is never given: Telegram does not let it be copied, or it is in a chat of Telegram itself. */
++    public static boolean neverSent(MessageObject message) {
++        if (message == null || message.messageOwner == null) {
++            return true;
++        }
++        final long dialogId = message.getDialogId();
++        return message.messageOwner.noforwards || serviceChat(dialogId)
++                || MessagesController.getInstance(message.currentAccount).isPeerNoForwards(dialogId);
++    }
++
++    /**
++     * The chat translation must leave this message alone: Gemini would be the translator and is not given it. Channels
++     * that Telegram translates for everybody are translated by Telegram itself, so they are not held back.
++     */
++    public static boolean withheld(MessageObject message) {
++        try {
++            if (message == null || !activeFor(message.currentAccount)) {
++                return false;
++            }
++            final TLRPC.Chat chat = MessagesController.getInstance(message.currentAccount).getChat(-message.getDialogId());
++            return (chat == null || !chat.autotranslation) && neverSent(message);
++        } catch (Throwable ignore) {
++            return true; // when unsure, nothing is sent
 +        }
 +    }
 +
@@ -9626,7 +10079,7 @@ index 291afe9ef..083b18dc0 100644
              setSelected(LauncherIconController.isEnabled(icon), false);
          }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
-index a96c7d9d9..5592960ff 100644
+index a96c7d9d9..8e3cb44de 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
 @@ -1771,6 +1771,12 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
@@ -9681,7 +10134,15 @@ index a96c7d9d9..5592960ff 100644
          if (current.notime || current.isSponsored() || current.isQuickReply() || current.isWelcomeMessage()) {
              return "";
          } else if (current.scheduled && current.messageOwner.date == 0x7FFFFFFE) {
-@@ -15646,7 +15664,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -15640,13 +15658,14 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+         } else if (current.isRepostPreview) {
+             return LocaleController.formatSmallDateChat(message.messageOwner.date) + ", " + LocaleController.getInstance().getFormatterDay().format((long) (message.messageOwner.date) * 1000);
+         } else if (edited) {
+-            if (AppGlobalConfig.getInstance(current.currentAccount).messagePrimaryEditedDate.get()) {
++            // [aurora] a word of the person's own is shown even where the app would write the date of the edit instead
++            if (AppGlobalConfig.getInstance(current.currentAccount).messagePrimaryEditedDate.get() && !org.telegram.ui.Aurora.AuroraMarks.hasEdited()) {
+                 if (editDate == 0 && current.isEditing()) {
+                     editDate = ConnectionsManager.getInstance(current.currentAccount).getCurrentTime();
                  }
                  return LocaleController.formatPmEditedDate(editDate);
              }
@@ -9690,7 +10151,7 @@ index a96c7d9d9..5592960ff 100644
          } else if (current.isSaved && current.messageOwner.fwd_from != null && (current.messageOwner.fwd_from.date != 0 || current.messageOwner.fwd_from.saved_date != 0)
                  // A widget keeps its time alone in Saved Messages: the pill over its corner stays short.
                  && !(MessageObject.getMedia(current.messageOwner) instanceof TLRPC.TL_messageMediaWidget)) {
-@@ -15725,7 +15743,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -15725,7 +15744,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                  }
              }
          }
@@ -9699,7 +10160,7 @@ index a96c7d9d9..5592960ff 100644
          if (currentMessageObject.messageOwner.video_processing_pending) {
              timeString = formatString(R.string.ScheduledTimeApprox, timeString);
          }
-@@ -15740,6 +15758,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -15740,6 +15759,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
          } else {
              currentTimeString = timeString;
          }
@@ -9710,7 +10171,7 @@ index a96c7d9d9..5592960ff 100644
          if (currentMessageObject.isStakedDice()) {
              currentTimeString = TextUtils.concat("💎", StarsIntroActivity.formatTON(currentMessageObject.getStakedDiceAmount()), "  ", currentTimeString);
              currentTimeString = StarsIntroActivity.replaceDiamond(currentTimeString, 0.55f, null, 0, dp(-.33f), 1.05f);
-@@ -15769,7 +15791,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -15769,7 +15792,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                  currentTimeString = TextUtils.concat(formatString(R.string.MessageScheduledRepeatSeconds, period), ", ", currentTimeString);
              }
          }
@@ -9719,7 +10180,7 @@ index a96c7d9d9..5592960ff 100644
          if (currentMessageObject.scheduled && currentMessageObject.messageOwner.date == 0x7FFFFFFE || currentMessageObject.notime) {
              timeWidth -= dp(8);
          }
-@@ -18241,6 +18263,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -18241,6 +18264,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                      }
                  }
              }
@@ -9727,7 +10188,7 @@ index a96c7d9d9..5592960ff 100644
          }
          if (currentMessageObject != null && currentMessageObject.isRoundVideo()) {
              currentBackgroundDrawable.setRoundingRadius(0);
-@@ -18250,6 +18273,30 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+@@ -18250,6 +18274,30 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
          return true;
      }
  
@@ -9771,6 +10232,22 @@ index c06184f02..60d1d2853 100644
              CharSequence text = cell.timeLayout.getText();
              int i = text.toString().indexOf(editedStr);
              if (i >= 0) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
+index d6519233d..a4bfe71b2 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
+@@ -5764,6 +5764,11 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
+             return;
+         }
+         String restrictionReason = MessagesController.getInstance(message.currentAccount).getRestrictionReason(message.messageOwner.restriction_reason);
++        if (message.isRestrictedMessage && TextUtils.isEmpty(restrictionReason)) { // [aurora] hidden by a filter: no pictures either
++            thumbsCount = 0;
++            hasVideoThumb = false;
++            return;
++        }
+         if (message != null && message.messageOwner != null && message.messageOwner.media instanceof TLRPC.TL_messageMediaPaidMedia) {
+             thumbsCount = 0;
+             hasVideoThumb = false;
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java
 index 7132ddc0a..c422f1acc 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java
@@ -10577,12 +11054,27 @@ index c986ae7d6..059d04acb 100644
                  iBlur3PositionMainTabs.set(0, mainTabTop, fragmentView.getMeasuredWidth(), mainTabBottom);
                  iBlur3PositionMainTabs.inset(0, LiteMode.isEnabled(LiteMode.FLAG_LIQUID_GLASS) ? 0 : -dp(48));
  
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java b/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java
+index 47c0db1a5..58485c28d 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/EmojiAnimationsOverlay.java
+@@ -883,6 +883,10 @@ public class EmojiAnimationsOverlay implements NotificationCenter.NotificationCe
+         if (lastTappedMsgId == 0) {
+             return;
+         }
++        if (org.telegram.ui.Aurora.AuroraConfig.noTyping(currentAccount)) { // [aurora] taps on emoji travel like "typing"
++            clearSendingInfo();
++            return;
++        }
+         TLRPC.TL_sendMessageEmojiInteraction interaction = new TLRPC.TL_sendMessageEmojiInteraction();
+         interaction.msg_id = lastTappedMsgId;
+         interaction.emoticon = lastTappedEmoji;
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiChatChecker.java b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiChatChecker.java
 new file mode 100644
-index 000000000..1006189d1
+index 000000000..0d067dc14
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Gemini/GeminiChatChecker.java
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,310 @@
 +package org.telegram.ui.Gemini;
 +
 +import android.app.Activity;
@@ -10668,6 +11160,10 @@ index 000000000..1006189d1
 +            showError(chat, GeminiText.t(T.GUARD_SECRET));
 +            return;
 +        }
++        if (org.telegram.ui.Aurora.AuroraTranslate.serviceChat(chat.getDialogId())) {
++            showError(chat, org.telegram.ui.Aurora.AuroraText.t(org.telegram.ui.Aurora.AuroraText.T.GEMINI_SERVICE_CHAT));
++            return;
++        }
 +        if (chat.getMessagesController().isPeerNoForwards(chat.getDialogId())) {
 +            showError(chat, GeminiText.t(T.GUARD_NOFORWARDS));
 +            return;
@@ -10741,6 +11237,9 @@ index 000000000..1006189d1
 +            }
 +            if (message.getId() == 0 || message.deleted || message.isSponsored()) {
 +                continue;
++            }
++            if (message.messageOwner.noforwards) {
++                continue; // what may not be copied is not sent either
 +            }
 +            if (message.messageOwner instanceof TLRPC.TL_messageService || message.messageOwner instanceof TLRPC.TL_messageEmpty) {
 +                continue;
